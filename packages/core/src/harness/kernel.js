@@ -106,7 +106,7 @@ export class AgentKernel {
         '--tools', tools.join(','), '--extension', EXTENSION, '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', ...resources.args],
       cwd: workspace,
       env: childEnvironment({ ...input.runtimeEnvironment, PI_CODING_AGENT_DIR: directory, SPARKACEHARNESS_RPC_MODE: KERNEL_RPC_MODE, SPARKACEHARNESS_PROVIDER_KEY: input.providerKey || 'local',
-        SPARKACEHARNESS_BASH_DEFAULT_TIMEOUT: String(PROGRESS_TIMEOUT_MS / 1000), SPARKACEHARNESS_BASH_MAX_TIMEOUT: String(RESPONSE_TIMEOUT_MS / 1000),
+        SPARKACEHARNESS_BASH_DEFAULT_TIMEOUT: String(Math.min(60, PROGRESS_TIMEOUT_MS / 1000)), SPARKACEHARNESS_BASH_MAX_TIMEOUT: String(RESPONSE_TIMEOUT_MS / 1000),
         ...(shellPath ? { SPARKACEHARNESS_BASH_SHELL_PATH: shellPath } : {}),
         ...(bridge ? { SPARKACEHARNESS_SKILL_BRIDGE_URL: bridge.url, SPARKACEHARNESS_SKILL_BRIDGE_TOKEN: bridge.token, SPARKACEHARNESS_SKILL_TOOLS_FILE: path.join(directory, 'skill-tools.json'), SPARKACEHARNESS_SKILL_GUIDES_FILE: path.join(directory, 'skill-guides.json'), SPARKACEHARNESS_SKILL_PRELOADED: (bridge.preloaded || []).join(',') } : {}) }),
       signal: halt.signal, input: JSON.stringify(commands[0]) + '\n', closeInput: false, trackOutput: false,

@@ -8,8 +8,8 @@ import { Extensions } from './components/extensions/Extensions.jsx'
 import { Settings } from './components/settings/Settings.jsx'
 import { Icon } from './ui/Icon.jsx'
 import { Toast } from './ui/primitives.jsx'
-import css from './ui/AppFrame.module.css'
-import sidebarCss from './ui/SidebarRoot.module.css'
+import css from './ui/slim.module.css'
+import sidebarCss from './ui/slim.module.css'
 
 const SIDEBAR_WIDTH = 280
 const SIDEBAR_RAIL = 56

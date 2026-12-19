@@ -23,6 +23,8 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 // Streaming deltas reach the browser in one event per frame; a comment line keeps idle streams open.
 const FRAME_MS = 16
 const HEARTBEAT_MS = 15_000
+const MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+const UPLOAD_TTL_MS = 60 * 60 * 1000
 
 const sameToken = (value, token) => typeof value === 'string' && value.length === token.length && timingSafeEqual(Buffer.from(value), Buffer.from(token))
 
@@ -171,7 +173,10 @@ function createApp({ engine, hub, token, uploadsDir, frontend, privacy }) {
   app.post('/api/uploads', async c => {
     const body = await c.req.parseBody({ all: true })
     const paths = []
+    let total = 0
     for (const file of [body.files].flat()) {
+      total += file.size
+      if (total > MAX_UPLOAD_BYTES) return c.json({ error: '上传内容超过 64 MB 上限' }, 413)
       const directory = path.join(uploadsDir, randomUUID())
       await fs.mkdir(directory, { recursive: true })
       const target = path.join(directory, path.basename(file.name))
@@ -183,9 +188,11 @@ function createApp({ engine, hub, token, uploadsDir, frontend, privacy }) {
 
   app.get('/api/events', c => streamSSE(c, async stream => {
     hub.clients.add(stream)
-    stream.onAbort(() => { hub.clients.delete(stream) })
-    await stream.writeSSE({ event: 'connected', data: '{}' })
-    while (!stream.aborted) { await stream.sleep(HEARTBEAT_MS); if (!stream.aborted) await stream.write(': heartbeat\n\n') }
+    try {
+      stream.onAbort(() => { hub.clients.delete(stream) })
+      await stream.writeSSE({ event: 'connected', data: '{}' })
+      while (!stream.aborted) { await stream.sleep(HEARTBEAT_MS); if (!stream.aborted) await stream.write(': heartbeat\n\n') }
+    } finally { hub.clients.delete(stream) }
   }))
 
   // Development: Vite answers on the Node response directly (modules, HMR client, index.html).
@@ -209,10 +216,21 @@ export async function startWeb({ dataDir, resourcesDir, port, openBrowser, dev }
   if (!dev && !await fs.stat(path.join(DIST, 'index.html')).then(() => true, () => false)) throw new Error(`缺少网页构建产物 ${DIST}：请先运行 pnpm --filter @sparkaceharness/web build`)
   const uploadsDir = path.join(dataDir, 'uploads')
   await fs.rm(uploadsDir, { recursive: true, force: true })
+  const sweepUploads = () => fs.readdir(uploadsDir, { withFileTypes: true }).then(entries => Promise.all(entries.filter(entry => entry.isDirectory()).map(async entry => {
+    const directory = path.join(uploadsDir, entry.name)
+    const stat = await fs.stat(directory).catch(() => null)
+    if (stat && Date.now() - stat.mtimeMs > UPLOAD_TTL_MS) await fs.rm(directory, { recursive: true, force: true })
+  })), () => {})
+  const uploadSweep = setInterval(sweepUploads, 15 * 60 * 1000)
+  uploadSweep.unref?.()
   const hub = eventHub()
   let modelsTimer = null
   const engine = await SparkACEHarness.open({ dataDir, resourcesDir, onModelsChange() {
-    modelsTimer ??= setTimeout(async () => { modelsTimer = null; void hub.emit('models', await engine.models.state()) }, 200)
+    modelsTimer ??= setTimeout(() => {
+      modelsTimer = null
+      engine.models.state().then(state => hub.emit('models', state), error => console.error('[web] models event failed', error.message))
+    }, 200)
+    modelsTimer.unref?.()
   } })
   engine.warmUp()
   const token = randomBytes(32).toString('base64url')
@@ -238,7 +256,7 @@ export async function startWeb({ dataDir, resourcesDir, port, openBrowser, dev }
   return {
     url,
     async close() {
-      clearTimeout(modelsTimer)
+      clearTimeout(modelsTimer); clearInterval(uploadSweep)
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
       await Promise.all([engine.close(), privacy.close()])
     },
