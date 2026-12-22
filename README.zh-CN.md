@@ -254,9 +254,26 @@ pnpm web
 
 ## 参与贡献
 
-欢迎提交 Issue 和 PR，开始前请阅读 [贡献指南](CONTRIBUTING.md)。本项目参与 [XHToken 社区](https://github.com/XHToken/community)，遵循 [行为准则](CODE_OF_CONDUCT.md)，贡献者需签署 [CLA](https://github.com/XHToken/community/blob/main/CLA.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+欢迎更多开发者与社区团队参与 SparkACEHarness 的开源共建——无论是提交 Issue、贡献代码与护栏改进，还是封装行业 Skill、分享端侧办公与端云协同实践，期待与你一起推动端云一体星火 Harness 的持续演进与落地。
 
-交流与社区：[GitHub Discussions](https://github.com/XHToken/community/discussions) · [Discord](https://discord.gg/kTDE2Hg8aw) · [Slack](https://join.slack.com/t/tokenspark/shared_invite/zt-432qf8l2f-5~dLyXv8uETr0P0UuC07nw) · [知乎](https://www.zhihu.com/people/zhiikz7qh7m) · [微信交流群](https://github.com/XHToken/community/blob/main/docs/images/xhtoken-wechat.jpg)
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <h4>生态共建与贡献方向</h4>
+      <p>提交 Issue / PR、补充垂直场景高下限 Skill、适配更多端侧模型与硬件后端，或基于 OfficeBench 提交实测反馈。</p>
+      <p><kbd>Issue &amp; PR</kbd> <kbd>行业 Skill</kbd> <kbd>模型适配</kbd> <kbd>基准评测</kbd></p>
+    </td>
+    <td width="50%" valign="top">
+      <h4>社区规范与交流渠道</h4>
+      <p>参与前请查阅 <a href="CONTRIBUTING.md">贡献指南</a>、<a href="CODE_OF_CONDUCT.md">行为准则</a> 与 <a href="https://github.com/XHToken/community/blob/main/CLA.md">CLA</a>；安全问题请按 <a href="SECURITY.md">SECURITY.md</a> 私下报告。</p>
+      <p><a href="https://github.com/XHToken/community/discussions">Discussions</a> · <a href="https://discord.gg/kTDE2Hg8aw">Discord</a> · <a href="https://join.slack.com/t/tokenspark/shared_invite/zt-432qf8l2f-5~dLyXv8uETr0P0UuC07nw">Slack</a> · <a href="https://www.zhihu.com/people/zhiikz7qh7m">知乎</a> · <a href="https://github.com/XHToken/community/blob/main/docs/images/xhtoken-wechat.jpg">微信群</a></p>
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
+> **特别鸣谢 · 社区共建**
+> 感谢在 [Spark-X2.5 端侧模型创新挑战赛](https://challenge.xfyun.cn/topic/info?type=Spark-X25) 中 **「开拓启航」团队** 带来的行业能力共建——经团队同意，本仓库的端侧文本脱敏能力采纳了其脱敏方案并共同完善落地，有力促进了端云一体星火 Harness 的发展与实践。诚挚欢迎更多参赛团队与社区开发者加入共建。
 
 ## 许可
 
