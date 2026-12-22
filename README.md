@@ -254,9 +254,26 @@ Engineering specifications, capability packages, threshold rationale, and benchm
 
 ## Contributing
 
-Issues and pull requests are welcome; please read the [contributing guide](CONTRIBUTING.md) first. This project participates in the [XHToken community](https://github.com/XHToken/community) and follows its [Code of Conduct](CODE_OF_CONDUCT.md); contributors sign the [CLA](https://github.com/XHToken/community/blob/main/CLA.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
+We welcome developers and community teams to build SparkACEHarness together—whether by reporting issues, improving guardrails and runtimes, authoring domain Skills, or sharing edge-cloud workflows to advance on-device agent engineering into real-world adoption.
 
-Community channels: [GitHub Discussions](https://github.com/XHToken/community/discussions) · [Discord](https://discord.gg/kTDE2Hg8aw) · [Slack](https://join.slack.com/t/tokenspark/shared_invite/zt-432qf8l2f-5~dLyXv8uETr0P0UuC07nw) · [X](https://x.com/sparkllm) · [WeChat Group](https://github.com/XHToken/community/blob/main/docs/images/xhtoken-wechat.jpg)
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <h4>How to Contribute</h4>
+      <p>Submit issues or pull requests, build high-floor domain Skills, add local model or hardware backends, or share OfficeBench evaluations.</p>
+      <p><kbd>Issues &amp; PRs</kbd> <kbd>Domain Skills</kbd> <kbd>Model Adapters</kbd> <kbd>Benchmarks</kbd></p>
+    </td>
+    <td width="50%" valign="top">
+      <h4>Guidelines &amp; Community</h4>
+      <p>Please read the <a href="CONTRIBUTING.md">contributing guide</a>, <a href="CODE_OF_CONDUCT.md">Code of Conduct</a>, and <a href="https://github.com/XHToken/community/blob/main/CLA.md">CLA</a>. Report security issues privately via <a href="SECURITY.md">SECURITY.md</a>.</p>
+      <p><a href="https://github.com/XHToken/community/discussions">Discussions</a> · <a href="https://discord.gg/kTDE2Hg8aw">Discord</a> · <a href="https://join.slack.com/t/tokenspark/shared_invite/zt-432qf8l2f-5~dLyXv8uETr0P0UuC07nw">Slack</a> · <a href="https://x.com/sparkllm">X</a> · <a href="https://github.com/XHToken/community/blob/main/docs/images/xhtoken-wechat.jpg">WeChat Group</a></p>
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
+> **Acknowledgements · Community Co-Creation**
+> Special thanks to team **开拓启航 (Kaituo Qihang)** from the [Spark-X2.5 Edge Model Innovation Challenge](https://challenge.xfyun.cn/topic/info?type=Spark-X25) for their industry capability contribution. With the team's consent, this repository adopts and refines their text redaction approach, advancing the practical evolution of our cloud-edge Spark Harness. We warmly welcome more competition teams and community developers to co-build with us.
 
 ## License
 
