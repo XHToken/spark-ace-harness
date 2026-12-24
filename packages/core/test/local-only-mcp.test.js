@@ -29,7 +29,7 @@ test('local-only stdio servers are absent from custom model configs and pinned t
 test('a conversation exposed to a local-only server cannot be resumed on a custom model', async () => {
   const engine = Object.create(SparkACEHarness.prototype)
   const conversation = { ...emptyTranscript(), id: 'test', title: 'test' }
-  engine.conversations = { get: async () => conversation, save: async () => {}, directory: () => '.' }
+  engine.conversations = { get: async () => conversation, save: async () => {}, directory: () => '.', pendingWrites: new Map() }
   engine.current = { model: { source: 'local' } }
   engine.attach = async () => []
   engine.runs = new Map()
