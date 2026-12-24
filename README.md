@@ -234,8 +234,6 @@ First launch automatically fetches the prebuilt inference runtime and opens the 
 
 <br/>
 
-The **Local library** sidebar indexes selected folders, mail and web documents. Toggle **Library** in the composer or type `/kb` to ask a question with citations. See [Local library](docs/LOCAL-LIBRARY.md) for data handling, exports and scheduled refresh.
-
 ## Documentation
 
 Engineering specifications, capability packages, threshold rationale, and benchmark evidence live in `docs/` and `packages/`:

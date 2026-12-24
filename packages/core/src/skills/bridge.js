@@ -74,7 +74,7 @@ export async function createToolBridge({ tools, call, signal }) {
  * structured skill runtime in the run's workspace. `authorize(details)` asks the user before a skill
  * reads outside the inputs it declared or writes files (details: { tool, targets, skill, operation, confirmation }).
  */
-export async function openSkillBridge({ catalog, knowledgeTool, runtimeDirectory, python, environment, workspace, authorize, toolMode, signal }) {
+export async function openSkillBridge({ catalog, runtimeDirectory, python, environment, workspace, authorize, toolMode, signal }) {
   const executor = new StructuredSkillExecutor({ directory: runtimeDirectory })
   const startedAt = Date.now()
   // The tool permission setting applies to skills as to native tools: a previewed change always asks;
@@ -94,7 +94,6 @@ export async function openSkillBridge({ catalog, knowledgeTool, runtimeDirectory
     return found
   }
   const call = async (name, args) => {
-    if (knowledgeTool && name.startsWith('kb_')) return knowledgeTool(name,args)
     const binding = catalog.tools.find(tool => tool.name === name)?._meta?.['sparkaceharness/skill']
     if (binding) {
       const target = skill(binding.id)

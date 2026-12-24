@@ -11,15 +11,3 @@ resources/bin/
 
 .impeccable/
 /demos/
-
-# Local library data and optional reader configuration
-__pycache__/
-*.pyc
-*.sqlite*
-*.edbx2*
-*.eml
-*.gguf
-coremail-reader.json
-knowledge-browser/
-library-chat.json
-refresh-plan.json

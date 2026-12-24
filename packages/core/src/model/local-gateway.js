@@ -2,7 +2,6 @@ import crypto from 'node:crypto'
 import http from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { inferenceDispatcher } from './inference-http.js'
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024
 
@@ -94,7 +93,6 @@ export class LocalModelGateway {
         },
         body,
         signal: controller.signal,
-        ...(request.stream === false && { dispatcher: inferenceDispatcher }),
       })
       let upstream, reader, first
       while (!controller.signal.aborted) {

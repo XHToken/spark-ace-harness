@@ -1,4 +1,3 @@
-import { KnowledgeEntry } from './Knowledge.jsx'
 import { useTranslation } from '../i18n.js'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
@@ -200,7 +199,6 @@ export function Sidebar({ collapsed, drawer, onToggle, privacyOpen, onOpenPrivac
       </div>
       <div className={css.footArea}>
         <div className={css.settingsArea}>
-          <KnowledgeEntry wide={wide} css={settingsCss} />
           <div className={clsx(settingsCss.triggerRow, !wide && settingsCss.railRow)}>
             <button type="button" className={clsx(settingsCss.trigger, !wide && settingsCss.rail)} aria-label={t("文本脱敏")} aria-pressed={privacyOpen}
               title={wide ? undefined : t("文本脱敏")} onClick={() => (privacyOpen ? onClosePrivacy() : onOpenPrivacy())}>

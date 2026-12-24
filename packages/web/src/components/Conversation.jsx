@@ -198,7 +198,6 @@ function Header({ conversation }) {
             </nav>
           </div>
         )}
-        {conversation?.kbScope && <small>{t('本地知识库')} · Agent</small>}
         <div className={css.headerUtilities}><LanguageMenu /></div>
       </div>
     </header>

@@ -1,4 +1,3 @@
-import { LibraryReply } from './LibraryReply.jsx'
 import { toolPreview } from '@sparkaceharness/core/locale'
 import { useLanguage, useNotice, useTranslation } from '../../i18n.js'
 import { memo, useMemo, useState } from 'react'
@@ -252,22 +251,11 @@ function turnTail(turn, workspace, t) {
 }
 
 /** Flow items for the transcript: user rows, then each turn's assistant steps and tool rows, closed by its tail once the turn ended. */
-function flowItems(messages, workspace, running, t, conversationId, libraryTurns, pending) {
+function flowItems(messages, workspace, running, t) {
   const items = []
   let turn = []
   const close = () => { if (turn.length) items.push(...turnTail(turn, workspace, t)); turn = [] }
-  const turns=[...(libraryTurns || []),...(pending ? [pending] : [])]
-  let position=0
-  for (let n=0; n<=messages.length; n++) {
-    while(position<turns.length && turns[position].after<=n) {
-      close()
-      const kb=turns[position++]
-      const key=kb.key || kb.id
-      items.push({kind:'user',key:key+'-question',node:<UserMessage message={{createdAt:kb.createdAt,parts:[{text:kb.text}]}}/>})
-      items.push({kind:'library',key:key+'-answer',node:<LibraryReply turn={kb} conversationId={conversationId}/>})
-    }
-    if(n===messages.length) break
-    const message=messages[n]
+  for (const message of messages) {
     // A message steered into a running turn belongs to that turn: it does not close it.
     if (message.role === 'user') { if (!message.steered) close(); items.push({ kind: 'user', key: message.id, node: <UserMessage message={message} /> }); continue }
     turn.push(message)
@@ -319,9 +307,7 @@ export function ChatFlow({ conversation }) {
   const t = useTranslation()
   const { messages, run, error, workspace } = conversation
   const running = Boolean(run)
-  const pending=useStore(s=>s.library[conversation.id]?.pending)
-  const flow = useMemo(() => flowItems(messages, workspace, running, t, conversation.id, conversation.libraryTurns, pending),
-    [messages, workspace, running, t, conversation.id, conversation.libraryTurns, pending])
+  const flow = useMemo(() => flowItems(messages, workspace, running, t), [messages, workspace, running, t])
   return (
     <div className={chat.frame}>
       <div className={chat.root}>

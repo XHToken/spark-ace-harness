@@ -1,5 +1,5 @@
 import { useLanguage, useTranslation } from '../../i18n.js'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { useStore } from '../../store.js'
 import { Icon } from '../../ui/Icon.jsx'
@@ -7,7 +7,6 @@ import { FileTypeIcon, fileExtension } from '../../ui/FileTypeIcon.jsx'
 import css from '../../ui/InputBar.module.css'
 import { PermissionSelect } from './PermissionSelect.jsx'
 import { ModelSelect } from './ModelSelect.jsx'
-import { LibrarySwitch } from './LibrarySwitch.jsx'
 import { ContextUsage } from './ContextUsage.jsx'
 import { CommandMenu, slashCommands } from './CommandMenu.jsx'
 import fileCss from '../../ui/FileCard.module.css'
@@ -40,21 +39,11 @@ export function Composer({ hero, running, conversation }) {
   const t = useTranslation(), language = useLanguage()
   const [text, setText] = useState(''), [files, setFiles] = useState([]), [dragging, setDragging] = useState(false), [sending, setSending] = useState(false)
   const composing = useRef(false), input = useRef(null), area = useRef(null)
-  const { send, stop, guard, upload, askLibrary, setLibraryMode } = useStore.getState()
-  const library=useStore(s=>conversation ? s.library[conversation.id] : s.libraryDraft)
-  const libraryOn=!!library?.enabled && !conversation?.kbScope
-  const waiting=!!library?.pending && !library.pending.error
-  const building=useStore(s=>!!s.kbBuild?.running)
-  const zh=language.startsWith('zh')
-  const last=conversation?.libraryTurns?.at(-1)
-  const canFollow=last && last.scope===(library?.scope || '') && last.after===conversation.messages.length
-  useEffect(()=>{
-    if(libraryOn && !waiting && !running)area.current?.focus()
-  },[libraryOn,waiting,running])
+  const { send, stop, guard, upload } = useStore.getState()
   const templates = useStore(state => state.templates), skills = useStore(state => state.skills)
   const anchor = `--composer-${useId().replace(/[^a-zA-Z0-9]/g, '')}`
   const [active, setActive] = useState(0), [dismissed, setDismissed] = useState(null)
-  const commands = libraryOn || /^\/kb$/i.test(text.trim()) || dismissed === text ? [] : slashCommands({ text, templates, skills, language })
+  const commands = dismissed === text ? [] : slashCommands({ text, templates, skills, language })
   const pick = item => { setText(`/${item.command} `); setActive(0); area.current.focus() }
   useLayoutEffect(() => {
     const node = area.current
@@ -62,10 +51,6 @@ export function Composer({ hero, running, conversation }) {
     node.style.height = `${node.scrollHeight}px`
   }, [text])
   const attach = list => {
-    if(libraryOn) {
-      useStore.setState({error:zh?'知识库模式只检索已建库资料。请关闭开关后再添加附件。':'Turn off library mode to attach files.'})
-      return
-    }
     const chosen = [...list].map(file => ({ file, name: file.name, id: crypto.randomUUID(), path: null }))
     if (!chosen.length) return
     setFiles(current => [...current, ...chosen])
@@ -75,37 +60,17 @@ export function Composer({ hero, running, conversation }) {
     }).then(() => setFiles(current => current.filter(item => !chosen.some(entry => entry.id === item.id) || item.path)))
   }
   const uploading = files.some(file => !file.path)
-  const canSend = Boolean(text.trim()) && !uploading && !sending && !waiting && !(libraryOn && (running || building))
+  const canSend = Boolean(text.trim()) && !uploading && !sending
   const submit = () => {
     if (!canSend) return
-    const command=/^\/kb(?:\s+|$)/i.test(text.trim())
-    if (libraryOn || command) {
-      if (conversation?.kbScope || running || files.length || building) {
-        useStore.setState({error:zh?'请等待任务结束、移除附件并使用普通会话提问。':'Use an idle regular conversation without attachments.'})
-        return
-      }
-      const value=text.trim().replace(/^\/kb(?:\s+|$)/i,'')
-      if(value.length>400) {
-        useStore.setState({error:zh?'知识库问题限 400 字，请缩短后重试。':'Use up to 400 characters.'})
-        return
-      }
-      if(!libraryOn)setLibraryMode({enabled:true,scope:''})
-      if(!value){setText('');return}
-      setText('');setSending(true)
-      void guard(async()=>{
-        try { await askLibrary(value,{scope:libraryOn ? library.scope : '',follow:library?.follow}) }
-        catch(e) { setText(value); throw e }
-      }).finally(()=>setSending(false))
-      return
-    }
     const value = text.trim(), paths = files.map(file => file.path)
     setText(''); setFiles([]); setSending(true)
     void guard(() => send(value, paths)).finally(() => setSending(false))
   }
-  const placeholder = libraryOn ? (zh ? '向本地知识库提问，可继续追问或要求导出 Excel、Word' : 'Ask the library, follow up or request an Excel or Word file') : running ? t("补充要求，会在下一步送达…") : hero ? t("说出想要的结果，可以拖入 Word、Excel、PDF 等文件；输入 / 使用模板或技能") : t("继续提要求，Enter 发送，Shift+Enter 换行，/ 使用模板或技能")
+  const placeholder = running ? t("补充要求，会在下一步送达…") : hero ? t("说出想要的结果，可以拖入 Word、Excel、PDF 等文件；输入 / 使用模板或技能") : t("继续提要求，Enter 发送，Shift+Enter 换行，/ 使用模板或技能")
   return (
     <div className={clsx(css.root, hero && css.hero)}
-      onDragOver={event => { if (!libraryOn && !running && event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true) } }}
+      onDragOver={event => { if (!running && event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true) } }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false) }}
       onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); setDragging(false); attach(event.dataTransfer.files) } }}>
       {commands.length > 0 && <CommandMenu anchor={anchor} items={commands} active={Math.min(active, commands.length - 1)} onPick={pick} onHover={setActive} />}
@@ -130,7 +95,7 @@ export function Composer({ hero, running, conversation }) {
               onPaste={event => { if (!running && event.clipboardData.files.length) { event.preventDefault(); attach(event.clipboardData.files) } }}
               onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
               onKeyDown={event => {
-                if (composing.current || event.nativeEvent.isComposing || event.keyCode===229) return
+                if (composing.current || event.nativeEvent.isComposing) return
                 if (commands.length) {
                   const index = Math.min(active, commands.length - 1)
                   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setActive((index + (event.key === 'ArrowDown' ? 1 : commands.length - 1)) % commands.length); return }
@@ -144,19 +109,16 @@ export function Composer({ hero, running, conversation }) {
         </div>
         <div className={css.row}>
           <div className={css.tools}>
-            <button type="button" className={css.add} aria-label={t("添加文件")} title={libraryOn ? (zh?'关闭知识库模式后可添加附件':'Turn off library mode to attach files') : running ? t("任务进行中，结束后再添加文件") : t("添加文件")} disabled={running || libraryOn} onClick={() => input.current.click()}>
+            <button type="button" className={css.add} aria-label={t("添加文件")} title={running ? t("任务进行中，结束后再添加文件") : t("添加文件")} disabled={running} onClick={() => input.current.click()}>
               <Icon name="plus-outline" weight="medium" size={14} />
             </button>
             <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={event => { attach(event.target.files); event.target.value = '' }} />
-            {!conversation?.kbScope && <LibrarySwitch enabled={libraryOn} scope={library?.scope || ''}
-              follow={library?.follow} canFollow={canFollow} locked={running || waiting || sending || files.length>0}
-              onChange={setLibraryMode} />}
-            {!libraryOn && <div className={css.modes}><PermissionSelect locked={false} /></div>}
+            <div className={css.modes}><PermissionSelect locked={false} /></div>
           </div>
           <div className={css.trailing}>
             <div className={css.standardControls}>
-              {!libraryOn && <ContextUsage conversation={conversation} />}
-              <ModelSelect locked={running || waiting} />
+              <ContextUsage conversation={conversation} />
+              <ModelSelect locked={running} />
             </div>
             {running && (
               <button type="button" className={css.primary} aria-label={t("停止")} title={t("停止")} onClick={() => guard(stop)}>
@@ -164,8 +126,8 @@ export function Composer({ hero, running, conversation }) {
               </button>
             )}
             {(!running || text.trim()) && (
-              <button type="button" className={css.primary} aria-label={running ? t("插话") : t("发送")} title={running ? t("插话") : t("发送")} aria-busy={sending || !!library?.pending?.working} data-sending={sending ? '' : undefined} disabled={!canSend} onClick={submit}>
-                {(sending || library?.pending?.working)
+              <button type="button" className={css.primary} aria-label={running ? t("插话") : t("发送")} title={running ? t("插话") : t("发送")} aria-busy={sending} data-sending={sending ? '' : undefined} disabled={!canSend} onClick={submit}>
+                {sending
                   ? <svg className={css.sendingSpinner} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="2" /><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
                   : <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d={SEND} fill="currentColor" /></svg>}
               </button>
