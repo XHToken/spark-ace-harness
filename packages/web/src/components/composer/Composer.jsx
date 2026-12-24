@@ -9,6 +9,7 @@ import { PermissionSelect } from './PermissionSelect.jsx'
 import { ModelSelect } from './ModelSelect.jsx'
 import { ContextUsage } from './ContextUsage.jsx'
 import { CommandMenu, slashCommands } from './CommandMenu.jsx'
+import { LibrarySwitch } from '../knowledge/LibrarySwitch.jsx'
 import fileCss from '../../ui/FileCard.module.css'
 import railCss from '../../ui/AttachmentRail.module.css'
 import dropCss from '../../ui/DropOverlay.module.css'
@@ -39,8 +40,11 @@ export function Composer({ hero, running, conversation }) {
   const t = useTranslation(), language = useLanguage()
   const [text, setText] = useState(''), [files, setFiles] = useState([]), [dragging, setDragging] = useState(false), [sending, setSending] = useState(false)
   const composing = useRef(false), input = useRef(null), area = useRef(null)
-  const { send, stop, guard, upload } = useStore.getState()
+  const { send, stop, guard, upload, setLibraryMode, askLibraryChat } = useStore.getState()
   const templates = useStore(state => state.templates), skills = useStore(state => state.skills)
+  const libraryMode = useStore(state => state.libraryMode)
+  const kbWorking = useStore(state => Boolean(conversation?.id && state.libraryPending[conversation.id]?.working))
+  const libraryOn = libraryMode.enabled && !running && files.length === 0
   const anchor = `--composer-${useId().replace(/[^a-zA-Z0-9]/g, '')}`
   const [active, setActive] = useState(0), [dismissed, setDismissed] = useState(null)
   const commands = dismissed === text ? [] : slashCommands({ text, templates, skills, language })
@@ -60,14 +64,24 @@ export function Composer({ hero, running, conversation }) {
     }).then(() => setFiles(current => current.filter(item => !chosen.some(entry => entry.id === item.id) || item.path)))
   }
   const uploading = files.some(file => !file.path)
-  const canSend = Boolean(text.trim()) && !uploading && !sending
+  const canSend = Boolean(text.trim()) && !uploading && !sending && !kbWorking
   const submit = () => {
     if (!canSend) return
     const value = text.trim(), paths = files.map(file => file.path)
+    const kbMatch = /^\/kb(?:\s+([\s\S]+))?$/i.exec(value)
+    if (kbMatch || libraryOn) {
+      const q = kbMatch ? (kbMatch[1] || '').trim() : value
+      if (!q) return
+      setText(''); setSending(true)
+      void guard(() => askLibraryChat(q, libraryMode.sourceId)).finally(() => setSending(false))
+      return
+    }
     setText(''); setFiles([]); setSending(true)
     void guard(() => send(value, paths)).finally(() => setSending(false))
   }
-  const placeholder = running ? t("补充要求，会在下一步送达…") : hero ? t("说出想要的结果，可以拖入 Word、Excel、PDF 等文件；输入 / 使用模板或技能") : t("继续提要求，Enter 发送，Shift+Enter 换行，/ 使用模板或技能")
+  const placeholder = libraryOn
+    ? (language === 'zh-CN' ? '向本地知识库提问，回答将附带原文引用；关闭开关恢复普通对话' : 'Ask your local knowledge library with citations…')
+    : running ? t("补充要求，会在下一步送达…") : hero ? t("说出想要的结果，可以拖入 Word、Excel、PDF 等文件；输入 / 使用模板或技能") : t("继续提要求，Enter 发送，Shift+Enter 换行，/ 使用模板或技能")
   return (
     <div className={clsx(css.root, hero && css.hero)}
       onDragOver={event => { if (!running && event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true) } }}
@@ -109,16 +123,18 @@ export function Composer({ hero, running, conversation }) {
         </div>
         <div className={css.row}>
           <div className={css.tools}>
-            <button type="button" className={css.add} aria-label={t("添加文件")} title={running ? t("任务进行中，结束后再添加文件") : t("添加文件")} disabled={running} onClick={() => input.current.click()}>
+            <button type="button" className={css.add} aria-label={t("添加文件")} title={libraryOn ? (language === 'zh-CN' ? '关闭知识库模式后可添加附件' : 'Disable Library mode to attach files') : running ? t("任务进行中，结束后再添加文件") : t("添加文件")} disabled={running || libraryOn} onClick={() => input.current.click()}>
               <Icon name="plus-outline" weight="medium" size={14} />
             </button>
             <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={event => { attach(event.target.files); event.target.value = '' }} />
-            <div className={css.modes}><PermissionSelect locked={false} /></div>
+            <LibrarySwitch enabled={libraryOn} sourceId={libraryMode.sourceId} locked={running || kbWorking || files.length > 0}
+              onToggle={enabled => setLibraryMode({ enabled })} onSourceChange={sourceId => setLibraryMode({ sourceId })} />
+            {!libraryOn && <div className={css.modes}><PermissionSelect locked={false} /></div>}
           </div>
           <div className={css.trailing}>
             <div className={css.standardControls}>
-              <ContextUsage conversation={conversation} />
-              <ModelSelect locked={running} />
+              {!libraryOn && <ContextUsage conversation={conversation} />}
+              <ModelSelect locked={running || kbWorking} />
             </div>
             {running && (
               <button type="button" className={css.primary} aria-label={t("停止")} title={t("停止")} onClick={() => guard(stop)}>

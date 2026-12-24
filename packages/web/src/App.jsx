@@ -1,11 +1,13 @@
 import { useLanguage, useNotice, useTranslation } from './i18n.js'
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { useStore } from './store.js'
 import { Sidebar } from './components/Sidebar.jsx'
 import { Conversation } from './components/Conversation.jsx'
 import { PrivacyPage } from './components/privacy/PrivacyPage.jsx'
 import { Extensions } from './components/extensions/Extensions.jsx'
 import { Settings } from './components/settings/Settings.jsx'
+
+const KnowledgePage = lazy(() => import('./components/knowledge/KnowledgePage.jsx').then(m => ({ default: m.KnowledgePage })))
 import { Icon } from './ui/Icon.jsx'
 import { Toast } from './ui/primitives.jsx'
 import css from './ui/AppFrame.module.css'
@@ -63,13 +65,13 @@ export function App() {
   const covered = useStore(state => state.settingsTab !== null || state.extensions !== null)
   const extensions = useStore(state => state.extensions)
   const currentConversation = useStore(state => state.currentId)
-  const [privacyOpen, setPrivacyOpen] = useState(false)
-  const openPrivacy = () => {
-    setPrivacyOpen(true)
+  const [activeView, setActiveView] = useState('chat')
+  const openView = view => {
+    setActiveView(view)
     useStore.setState({ drawerOpen: false })
   }
-  const closePrivacy = () => setPrivacyOpen(false)
-  useEffect(() => setPrivacyOpen(false), [currentConversation])
+  const closeOverlayView = () => setActiveView('chat')
+  useEffect(() => setActiveView('chat'), [currentConversation])
   const { dismissError } = useStore.getState()
   const narrow = useNarrow()
   const collapsed = narrow ? !drawerOpen : sidebarCollapsed
@@ -87,11 +89,19 @@ export function App() {
     <div className={css.frame} inert={covered || undefined} data-sidebar-collapsed={collapsed || undefined} data-sidebar-drawer={narrow || undefined} style={{ gridTemplateColumns: columns }}>
       {narrow && <div className={css.drawerMask} aria-hidden="true" onClick={collapsed ? undefined : toggleSidebar} />}
       <div className={css.sidebarCol} style={narrow ? { width: SIDEBAR_WIDTH } : undefined} inert={narrow && collapsed ? true : undefined}>
-        {ready && <Sidebar collapsed={collapsed && !narrow} drawer={narrow} onToggle={toggleSidebar} privacyOpen={privacyOpen} onOpenPrivacy={openPrivacy} onClosePrivacy={closePrivacy} />}
+        {ready && <Sidebar collapsed={collapsed && !narrow} drawer={narrow} onToggle={toggleSidebar} activeView={activeView} onOpenView={openView} onCloseView={closeOverlayView} />}
       </div>
       <div className={css.centerCol} inert={narrow && !collapsed ? true : undefined}>
         {!connected && ready && <div role="status" style={{ padding: '6px 16px', textAlign: 'center', fontSize: 12, background: 'var(--dsw-alias-state-warn-tertiary)', color: 'var(--dsw-alias-state-warn-label)' }}>{t("与本地服务的连接已断开，正在重连；如果服务已重启，请用终端里新打印的链接打开")}</div>}
-        {ready ? <><div style={{ display: privacyOpen ? 'none' : 'contents' }}><Conversation /></div>{privacyOpen && <PrivacyPage onBack={closePrivacy} />}</> : <div style={{ margin: 'auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 14 }}>{t("正在连接本地服务…")}</div>}
+        {ready ? <>
+          <div style={{ display: activeView === 'chat' ? 'contents' : 'none' }}><Conversation /></div>
+          {activeView === 'privacy' && <PrivacyPage onBack={closeOverlayView} />}
+          {activeView === 'knowledge' && (
+            <Suspense fallback={<div style={{ margin: 'auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 14 }}>{t("正在加载本地知识库…")}</div>}>
+              <KnowledgePage onBack={closeOverlayView} />
+            </Suspense>
+          )}
+        </> : <div style={{ margin: 'auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 14 }}>{t("正在连接本地服务…")}</div>}
       </div>
       {narrow && collapsed && (
         <div className={css.leadingSeat}>

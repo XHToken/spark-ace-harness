@@ -159,9 +159,10 @@ function WorkspaceBrowser({ onSelectSession }) {
   )
 }
 
-export function Sidebar({ collapsed, drawer, onToggle, privacyOpen, onOpenPrivacy, onClosePrivacy }) {
+export function Sidebar({ collapsed, drawer, onToggle, activeView, onOpenView, onCloseView }) {
   const t = useTranslation()
   const settingsTab = useStore(state => state.settingsTab), onExtensions = useStore(state => state.extensions !== null)
+  const kbRunning = useStore(state => Boolean(state.kbBuild?.running))
   const { newConversation, openSettings, openExtensions } = useStore.getState()
   const [pointerInside, setPointerInside] = useState(false)
   const wide = !collapsed
@@ -171,7 +172,7 @@ export function Sidebar({ collapsed, drawer, onToggle, privacyOpen, onOpenPrivac
       onPointerEnter={() => setPointerInside(true)} onPointerLeave={() => setPointerInside(false)}>
       <div className={css.logoRow}>
         {wide && (
-          <button type="button" className={clsx(css.brand, css.wide)} aria-label={t("新建会话")} onClick={() => { onClosePrivacy(); newConversation() }}>
+          <button type="button" className={clsx(css.brand, css.wide)} aria-label={t("新建会话")} onClick={() => { onCloseView(); newConversation() }}>
             <span className={css.brandIdentity} aria-hidden="true">
               <span className={css.brandMark}><SparkMark size={24} /></span>
               <span className={css.brandName}>SparkACEHarness</span>
@@ -184,7 +185,7 @@ export function Sidebar({ collapsed, drawer, onToggle, privacyOpen, onOpenPrivac
         </button>
       </div>
       <div className={css.newSessionRow}>
-        <button type="button" className={css.newSession} aria-label={t("新建会话")} title={wide ? undefined : t("新建会话")} onClick={() => { onClosePrivacy(); newConversation() }}>
+        <button type="button" className={css.newSession} aria-label={t("新建会话")} title={wide ? undefined : t("新建会话")} onClick={() => { onCloseView(); newConversation() }}>
           <span className={css.newSessionLabelMask}><span className={css.newSessionContent}>
             <Icon name="new-chat-outline" weight={wide ? 'medium' : 'regular'} size={wide ? 14 : 18} />
             {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{t("新会话")}</span>}
@@ -193,15 +194,23 @@ export function Sidebar({ collapsed, drawer, onToggle, privacyOpen, onOpenPrivac
       </div>
       <div className={css.scrollRegion}>
         <div className={css.scrollArea}>
-          {wide && <div className={css.regionArea}><WorkspaceBrowser onSelectSession={onClosePrivacy} /></div>}
+          {wide && <div className={css.regionArea}><WorkspaceBrowser onSelectSession={onCloseView} /></div>}
         </div>
         <span className={css.scrollFade} aria-hidden="true" />
       </div>
       <div className={css.footArea}>
         <div className={css.settingsArea}>
           <div className={clsx(settingsCss.triggerRow, !wide && settingsCss.railRow)}>
-            <button type="button" className={clsx(settingsCss.trigger, !wide && settingsCss.rail)} aria-label={t("文本脱敏")} aria-pressed={privacyOpen}
-              title={wide ? undefined : t("文本脱敏")} onClick={() => (privacyOpen ? onClosePrivacy() : onOpenPrivacy())}>
+            <button type="button" className={clsx(settingsCss.trigger, !wide && settingsCss.rail)} aria-label={t("本地知识库")} aria-pressed={activeView === 'knowledge'}
+              title={wide ? undefined : t("本地知识库")} onClick={() => (activeView === 'knowledge' ? onCloseView() : onOpenView('knowledge'))}>
+              <Icon name="database-outline" size={wide ? 16 : 18} />
+              {wide && <span className={settingsCss.triggerLabel}>{t("本地知识库")}</span>}
+              {kbRunning && <StateDot state="ongoing" size={10} />}
+            </button>
+          </div>
+          <div className={clsx(settingsCss.triggerRow, !wide && settingsCss.railRow)}>
+            <button type="button" className={clsx(settingsCss.trigger, !wide && settingsCss.rail)} aria-label={t("文本脱敏")} aria-pressed={activeView === 'privacy'}
+              title={wide ? undefined : t("文本脱敏")} onClick={() => (activeView === 'privacy' ? onCloseView() : onOpenView('privacy'))}>
               <Icon name="shield-outline" size={wide ? 16 : 18} />
               {wide && <span className={settingsCss.triggerLabel}>{t("文本脱敏")}</span>}
             </button>

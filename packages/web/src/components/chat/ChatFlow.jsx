@@ -7,6 +7,7 @@ import { Icon } from '../../ui/Icon.jsx'
 import { FileTypeIcon, fileExtension } from '../../ui/FileTypeIcon.jsx'
 import { DisclosureRow, StateDot, TextShimmer } from '../../ui/primitives.jsx'
 import { Markdown } from '../../ui/Markdown.jsx'
+import { LibraryPending, LibraryTurn } from '../knowledge/LibraryReply.jsx'
 import chat from '../../ui/ChatView.module.css'
 import item from '../../ui/MessageItem.module.css'
 import bubble from '../../ui/UserMessageBubble.module.css'
@@ -251,15 +252,29 @@ function turnTail(turn, workspace, t) {
 }
 
 /** Flow items for the transcript: user rows, then each turn's assistant steps and tool rows, closed by its tail once the turn ended. */
-function flowItems(messages, workspace, running, t) {
+function flowItems(messages, libraryTurns, workspace, running, t) {
   const items = []
   let turn = []
+  const byPos = new Map()
+  for (const lt of libraryTurns || []) {
+    const pos = Math.min(lt.after ?? messages.length, messages.length)
+    if (!byPos.has(pos)) byPos.set(pos, [])
+    byPos.get(pos).push(lt)
+  }
+  const emitLibraryAt = pos => {
+    for (const lt of byPos.get(pos) || []) {
+      items.push({ kind: 'library', key: `kb:${lt.id}`, node: <LibraryTurn turn={lt} /> })
+    }
+  }
   const close = () => { if (turn.length) items.push(...turnTail(turn, workspace, t)); turn = [] }
-  for (const message of messages) {
+  emitLibraryAt(0)
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]
     // A message steered into a running turn belongs to that turn: it does not close it.
-    if (message.role === 'user') { if (!message.steered) close(); items.push({ kind: 'user', key: message.id, node: <UserMessage message={message} /> }); continue }
+    if (message.role === 'user') { if (!message.steered) close(); items.push({ kind: 'user', key: message.id, node: <UserMessage message={message} /> }); emitLibraryAt(i + 1); continue }
     turn.push(message)
     items.push(...assistantItems(message))
+    emitLibraryAt(i + 1)
   }
   if (!running) close()
   return items
@@ -305,15 +320,17 @@ function TurnError({ error }) {
 /** The transcript column: every message flattened into deepseek-harness chat flow items. */
 export function ChatFlow({ conversation }) {
   const t = useTranslation()
-  const { messages, run, error, workspace } = conversation
+  const { id, messages, libraryTurns, run, error, workspace } = conversation
+  const kbPending = useStore(state => state.libraryPending[id])
   const running = Boolean(run)
-  const flow = useMemo(() => flowItems(messages, workspace, running, t), [messages, workspace, running, t])
+  const flow = useMemo(() => flowItems(messages, libraryTurns, workspace, running, t), [messages, libraryTurns, workspace, running, t])
   return (
     <div className={chat.frame}>
       <div className={chat.root}>
         <div className={chat.scroll}>
           <div className={chat.column} data-chat-flow="">
             {flow.map(entry => <div key={entry.key} className={chat.flowItem} data-chat-flow-kind={entry.kind} data-chat-group-part={entry.kind === 'turn-tail' ? 'response' : undefined}>{entry.node}</div>)}
+            {kbPending && <div className={chat.flowItem} data-chat-flow-kind="library"><LibraryPending conversationId={id} pending={kbPending} /></div>}
             {run && <RunningStatus run={run} />}
             {error && !run && <div className={chat.flowItem}><TurnError error={error} /></div>}
           </div>

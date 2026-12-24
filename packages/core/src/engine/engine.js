@@ -20,6 +20,7 @@ import { kernelTokenScale } from '../policy/context-budget.js'
 import { questionDecision } from '../policy/questions.js'
 import { ATTACHMENTS, systemPrompt } from '../policy/prompts.js'
 import { ConversationStore, readJson, writeJson } from './store.js'
+import { KnowledgeService } from '../knowledge/service.js'
 import { applyEvent } from './transcript.js'
 import { AsyncQueue } from './queue.js'
 import { resolveResources } from './resources.js'
@@ -65,6 +66,7 @@ export class SparkACEHarness {
     this.settingsFile = path.join(dataDir, 'settings.json')
     this.conversations = new ConversationStore(dataDir)
     this.python = new PythonEnvironment({ root: path.join(dataDir, 'runtime'), requirements: path.join(resources.pythonRuntime, 'requirements.lock'), uv: resources.uv })
+    this.knowledge = new KnowledgeService(this)
     this.harness = new AgentKernel()
     this.mcp = new McpServers({ directory: path.join(dataDir, 'mcp') })
     this.skillLibrary = new SkillLibrary({ directory: path.join(dataDir, 'skills'), reserved: async () => this.builtinSkills.map(skill => skill.id) })
@@ -84,6 +86,7 @@ export class SparkACEHarness {
     this.current = validateSettings({ ...DEFAULT_SETTINGS, ...await readJson(this.settingsFile, {}) })
     await this.catalog()
     await this.models.initialize()
+    await this.knowledge.initialize()
   }
   /**
    * Prepares the skill Python environment in the background, so the first task does not wait for it.
@@ -309,6 +312,7 @@ export class SparkACEHarness {
   stop(conversationId) { this.runs.get(conversationId)?.controller.abort(new Error('已停止')) }
   async close() {
     for (const run of this.runs.values()) run.controller.abort(new Error('应用退出'))
+    await this.knowledge.close()
     await this.models.close()
   }
 }
