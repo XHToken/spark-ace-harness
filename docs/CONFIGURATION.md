@@ -84,6 +84,10 @@ Configured in `mcp/mcp.json` using the standard `{ "mcpServers": { "<name>": { â
 | `toolExposure` | Per-tool `exposure` overrides by exact name or `*` wildcard |
 | `description`, `timeout` | Concise server description; per-request timeout in seconds (default `60`) |
 
+### Local-only stdio tools
+
+Set a stdio entry's `"localOnly": true` in mcp.json to restrict that tool to on-device model runs. The harness omits it from custom-model configurations and marks conversations that had access as local-only before launching the kernel. Switching providers for those conversations requires a new conversation. This does not sandbox the MCP server or prevent other enabled tools from accessing the network. See the [optional read-only library example](../examples/local-library/README.md).
+
 Server names allow `[A-Za-z0-9_-]`; exposed tools appear as `mcp__<server>__<tool>` and obey the same `toolMode` permission rules as native tools. OAuth tokens are stored in `mcp/mcp-auth.json` and logs in `mcp/mcp.log`.
 
 ---

@@ -205,10 +205,17 @@ export class SparkACEHarness {
       emit({ type: 'message.user', messageId: randomUUID(), text, files: attached })
       emit({ type: 'run.started', runId })
       const signal = controller.signal
+      const localModel = this.current.model.source === 'local'
+      if (conversation.localOnly && !localModel) throw new Error('这个会话使用过仅限本机的 MCP 服务。请切回本地模型或新建会话。')
       const endpoint = this.endpoint()
       emit({ type: 'run.phase', phase: 'routing' })
       const catalog = await this.catalog()
-      const resources = { mcp: await this.mcp.forRun(), instructions: await this.instructions.get(), promptTemplates: await this.templates.forRun() }
+      const mcp = await this.mcp.forRun({ localModel })
+      if (mcp?.localOnly && !conversation.localOnly) {
+        conversation.localOnly = true
+        await this.conversations.save(conversation)
+      }
+      const resources = { mcp, instructions: await this.instructions.get(), promptTemplates: await this.templates.forRun() }
       const workspaceFiles = await workspaceFileNames(conversation.workspace)
       if (forced && !catalog.skills.some(skill => skill.id === forced)) throw new Error(`没有启用的技能 ${forced}`)
       const routed = [...new Set([...(forced ? [forced] : []), ...routeEdgeSkills({ text: request, files: attached, workspaceFiles, profiles: catalog.skills.map(skill => ({ name: skill.id, route: skill.route })) })])]

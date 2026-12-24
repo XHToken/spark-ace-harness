@@ -23,7 +23,10 @@ export function validateMcpServer(name, entry) {
   const { command, args, env, cwd, url, headers, enabled, exposure, description, timeout, type } = entry
   if (type === 'sse') throw new Error('不支持 SSE 传输：请改用服务提供的 streamable HTTP 地址（常见为 /mcp）')
   if (Boolean(command) === Boolean(url)) throw new Error('请填写启动命令（本机进程）或服务地址（HTTP）其中一项')
+  if (entry.localOnly !== undefined && typeof entry.localOnly !== 'boolean') throw new Error('localOnly 必须为布尔值')
+  if (entry.localOnly && !command) throw new Error('localOnly 仅支持本地进程')
   const common = {
+    ...(entry.localOnly ? { localOnly: true } : {}),
     ...(enabled === false ? { enabled: false } : {}),
     exposure: exposure ?? 'direct',
     ...(description ? { description: String(description).slice(0, 300) } : {}),
@@ -114,15 +117,24 @@ export class McpServers {
   }
   /**
    * What one run needs: null when no server is enabled (the run then starts without MCP at all),
-   * otherwise the config file to copy, the OAuth credentials to share with it, and the exposures in use.
+   * otherwise the config snapshot to write, the OAuth credentials to share with it, and the exposures in use.
    */
-  async forRun() {
-    const enabled = (await this.list()).filter(server => server.enabled !== false)
+  async forRun({ localModel = false } = {}) {
+    // Pass the exact configuration checked here, even if settings change before launch.
+    const { mcpServers, ...config } = await this.#read()
+    const entries = Object.entries(mcpServers).filter(([, server]) =>
+      server.enabled !== false && (!server.localOnly || (localModel && server.command)))
+    const enabled = entries.map(([, server]) => server)
     if (!enabled.length) return null
     // The kernel creates the credentials file on first use; it must exist so runs can share it.
     await fs.writeFile(this.authFile, '{}', { flag: 'wx', mode: 0o600 }).catch(error => { if (error.code !== 'EEXIST') throw error })
     // Exposures in use decide which of the kernel's indirect MCP tools (codemode, tool_search) a run may declare.
     const exposures = [...new Set(enabled.flatMap(server => [server.exposure ?? 'codemode', ...Object.values(server.toolExposure ?? {})]))]
-    return { config: this.file, auth: this.authFile, exposures }
+    const servers = Object.fromEntries(entries.map(([name, entry]) => {
+      const { localOnly, ...server } = entry
+      if (localOnly) server.env = { ...server.env, SPARKACEHARNESS_LOCAL_ONLY: '1' }
+      return [name, server]
+    }))
+    return { config: { ...config, mcpServers: servers }, auth: this.authFile, exposures, localOnly: enabled.some(s => s.localOnly) }
   }
 }

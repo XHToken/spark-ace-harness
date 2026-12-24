@@ -41,7 +41,7 @@ export async function userResources(directory, { mcp = null, instructions = '', 
   const args = [], tools = []
   await Promise.all(['mcp.json', 'mcp-auth.json', 'AGENTS.md'].map(name => fs.rm(agentFile(name), { force: true })))
   if (mcp) {
-    await fs.copyFile(mcp.config, agentFile('mcp.json'))
+    await fs.writeFile(agentFile('mcp.json'), JSON.stringify(mcp.config), { flag: 'wx', mode: 0o600 })
     await fs.link(mcp.auth, agentFile('mcp-auth.json'))
     args.push('--extension', 'builtin:mcp', '--extension', 'builtin:codemode', '--extension', 'builtin:tool-search')
     // The run's tool allowlist must name MCP tools, or the kernel keeps them out of the model's tool set.

@@ -42,7 +42,7 @@ function toForm(server) {
 function toEntry(form, previous, t) {
   const common = { description: form.description.trim() || undefined, exposure: form.exposure, ...(previous?.enabled === false ? { enabled: false } : {}), ...(previous?.timeout ? { timeout: previous.timeout } : {}), ...(previous?.toolExposure ? { toolExposure: previous.toolExposure } : {}) }
   return form.kind === 'stdio'
-    ? { command: form.command.trim(), args: lines(form.args), env: form.env.trim() ? pairs(form.env, '=', t('环境变量'), t) : undefined, ...(previous?.cwd ? { cwd: previous.cwd } : {}), ...common }
+    ? { ...(previous?.localOnly ? { localOnly: true } : {}), command: form.command.trim(), args: lines(form.args), env: form.env.trim() ? pairs(form.env, '=', t('环境变量'), t) : undefined, ...(previous?.cwd ? { cwd: previous.cwd } : {}), ...common }
     : { url: form.url.trim(), headers: form.headers.trim() ? pairs(form.headers, ':', t('请求头'), t) : undefined, ...(previous?.oauth ? { oauth: previous.oauth } : {}), ...common }
 }
 
