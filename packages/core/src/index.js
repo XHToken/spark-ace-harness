@@ -2,3 +2,5 @@ export { SparkACEHarness, TOOL_MODES, validateSettings } from './engine/engine.j
 export { applyEvent, emptyTranscript } from './engine/transcript.js'
 export { resolveResources } from './engine/resources.js'
 export { recommend } from './model/local-model-service.js'
+export { KnowledgeService } from './knowledge/service.js'
+export { KnowledgeStore } from './knowledge/store.js'

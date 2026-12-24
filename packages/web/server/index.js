@@ -55,7 +55,35 @@ function engineApi({ engine, hub, uploadsDir, privacy }) {
       return { settings: engine.settings(), skills: await engine.skills(), templates: await engine.templates.list(), models: await engine.models.state(), conversations: await engine.conversations.list() }
     },
     conversations: () => engine.conversations.list(),
-    conversation: id => engine.snapshot(id),
+    conversation: id => engine.knowledge.chatView(id),
+    // Local Knowledge Library APIs (isolated from normal Harness runs)
+    kbOverview: () => engine.knowledge.overview(),
+    kbAddFolder: (folderPath, name) => engine.knowledge.addFolder(folderPath, name),
+    kbAddWeb: (url, name) => engine.knowledge.addWebSource(url, name),
+    kbImportSamples: () => engine.knowledge.importSamples(),
+    kbSyncSource: id => engine.knowledge.syncSource(id),
+    kbSetSourceEnabled: (id, enabled) => engine.knowledge.setSourceEnabled(id, enabled),
+    kbRemoveSource: id => engine.knowledge.removeSource(id),
+    kbDocuments: params => engine.knowledge.listDocuments(params),
+    kbDocumentDetail: docId => engine.knowledge.getDocumentDetail(docId),
+    kbDistillNote: docId => engine.knowledge.distillDocumentNote(docId),
+    kbDeleteNote: docId => engine.knowledge.deleteDocumentNote(docId),
+    kbTopics: () => engine.knowledge.listTopics(),
+    kbSaveTopic: params => engine.knowledge.createOrRefreshTopic(params),
+    kbDeleteTopic: id => engine.knowledge.deleteTopic(id),
+    kbSearch: params => engine.knowledge.search(params),
+    kbAsk: params => engine.knowledge.ask(params),
+    kbConfirmAsk: params => engine.knowledge.confirmCustomAsk({
+      ...params,
+      redactFn: text => privacy.redact({ text, format: 'txt' }),
+    }),
+    kbExport: params => engine.knowledge.exportAnswer(params),
+    kbSaveNoteDoc: params => engine.knowledge.saveNoteDocument(params),
+    kbSaveRefreshPlan: patch => engine.knowledge.saveRefreshPlan(patch),
+    kbChatAsk: (conversationId, params) => engine.knowledge.askInChat(conversationId, {
+      ...params,
+      redactFn: text => privacy.redact({ text, format: 'txt' }),
+    }),
     createConversation: workspace => engine.createConversation({ workspace: workspace ?? undefined }),
     removeConversation: id => engine.conversations.remove(id),
     renameConversation: (id, title) => engine.renameConversation(id, title),
@@ -181,10 +209,28 @@ function createApp({ engine, hub, token, uploadsDir, frontend, privacy }) {
     return c.json({ paths })
   })
 
+  app.post('/api/knowledge/upload', async c => {
+    try {
+      const body = await c.req.parseBody({ all: true })
+      const rawFiles = [body.files].flat().filter(Boolean)
+      const files = await Promise.all(rawFiles.map(async file => ({
+        name: file.name,
+        buffer: Buffer.from(await file.arrayBuffer()),
+      })))
+      const result = await engine.knowledge.uploadFilesToDefault(files)
+      return c.json({ result })
+    } catch (error) {
+      return c.json({ error: error.message }, 400)
+    }
+  })
+
   app.get('/api/events', c => streamSSE(c, async stream => {
     hub.clients.add(stream)
     stream.onAbort(() => { hub.clients.delete(stream) })
     await stream.writeSSE({ event: 'connected', data: '{}' })
+    if (engine.knowledge.buildState.running) {
+      await stream.writeSSE({ event: 'kb-build', data: JSON.stringify(engine.knowledge.buildState) })
+    }
     while (!stream.aborted) { await stream.sleep(HEARTBEAT_MS); if (!stream.aborted) await stream.write(': heartbeat\n\n') }
   }))
 
@@ -215,6 +261,7 @@ export async function startWeb({ dataDir, resourcesDir, port, openBrowser, dev }
     modelsTimer ??= setTimeout(async () => { modelsTimer = null; void hub.emit('models', await engine.models.state()) }, 200)
   } })
   engine.warmUp()
+  engine.knowledge.onBuildChange(state => { void hub.emit('kb-build', state) })
   const token = randomBytes(32).toString('base64url')
   const frontend = dev ? { middlewares: null } : null
   const privacy = await openPrivacyService({

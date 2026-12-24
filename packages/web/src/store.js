@@ -51,6 +51,7 @@ export const folderName = folder => folder.replace(/[\\/]+$/, '').split(/[\\/]/)
 export const useStore = create((set, get) => ({
   ready: false, connected: false, settings: null, skills: [], templates: [], models: null, conversations: [], currentId: null, open: {}, error: null,
   draftWorkspace: null, settingsTab: null, drawerOpen: false, extensions: null, sidebarCollapsed: stored('sidebar-collapsed', 'false') === 'true', theme: stored('theme', 'system'),
+  kbBuild: null, libraryMode: { enabled: false, sourceId: '' }, libraryPending: {},
 
   /**
    * Subscribes to the server's events and to route changes; returns the unsubscribe function. One
@@ -98,6 +99,7 @@ export const useStore = create((set, get) => ({
       if (batch.some(event => event.type === 'run.finished' || event.type === 'message.user')) void get().refreshList()
     })
     events.addEventListener('run-error', message => set({ error: JSON.parse(message.data).message }))
+    events.addEventListener('kb-build', message => set({ kbBuild: JSON.parse(message.data) }))
     events.addEventListener('models', message => set({ models: JSON.parse(message.data) }))
     const route = () => {
       const id = routeId()
@@ -159,6 +161,62 @@ export const useStore = create((set, get) => ({
     }
     if (get().open[id].run) return api('steer', id, text)
     return api('send', id, text, files)
+  },
+  setLibraryMode(patch) {
+    set(state => ({ libraryMode: { ...state.libraryMode, ...patch } }))
+  },
+  async askLibraryChat(text, sourceId = '') {
+    let id = get().currentId
+    if (!id) {
+      const conversation = await api('createConversation', get().draftWorkspace)
+      set({ open: { ...get().open, [conversation.id]: { ...conversation, libraryTurns: [] } } })
+      await get().select(conversation.id)
+      id = conversation.id
+    }
+    set(state => ({ libraryPending: { ...state.libraryPending, [id]: { working: true, query: text } } }))
+    try {
+      const res = await api('kbChatAsk', id, { text, sourceId })
+      if (res.preview) {
+        set(state => ({ libraryPending: { ...state.libraryPending, [id]: { working: false, query: text, preview: res.preview } } }))
+        return
+      }
+      const open = get().open[id]
+      if (open && res.turn) {
+        const turns = [...(open.libraryTurns || []), res.turn]
+        set({ open: { ...get().open, [id]: { ...open, libraryTurns: turns } } })
+      }
+      set(state => { const next = { ...state.libraryPending }; delete next[id]; return { libraryPending: next } })
+      await get().refreshList()
+    } catch (error) {
+      set(state => { const next = { ...state.libraryPending }; delete next[id]; return { libraryPending: next } })
+      throw error
+    }
+  },
+  async confirmLibraryChat(conversationId, selectedRefs, redact = true) {
+    const pending = get().libraryPending[conversationId]
+    if (!pending?.preview) return
+    set(state => ({ libraryPending: { ...state.libraryPending, [conversationId]: { working: true, query: pending.query } } }))
+    try {
+      const res = await api('kbChatAsk', conversationId, {
+        text: pending.query,
+        token: pending.preview.token,
+        selectedRefs,
+        redact,
+      })
+      const open = get().open[conversationId]
+      if (open && res.turn) {
+        const turns = [...(open.libraryTurns || []), res.turn]
+        set({ open: { ...get().open, [conversationId]: { ...open, libraryTurns: turns } } })
+      }
+      set(state => { const next = { ...state.libraryPending }; delete next[conversationId]; return { libraryPending: next } })
+      await get().refreshList()
+    } catch (error) {
+      set(state => { const next = { ...state.libraryPending }; delete next[conversationId]; return { libraryPending: next } })
+      set({ error: error.message })
+    }
+  },
+  cancelLibraryChat(conversationId) {
+    set(state => { const next = { ...state.libraryPending }; delete next[conversationId]; return { libraryPending: next } })
   },
   respond: (id, value) => api('respond', id, value),
   stop: () => api('stop', get().currentId),

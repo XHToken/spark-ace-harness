@@ -11,6 +11,7 @@ export function slashCommands({ text, templates, skills, language }) {
   const query = /^\/(\S*)$/.exec(text)?.[1]
   if (query === undefined) return []
   const all = [
+    { command: 'kb', hint: language === 'zh-CN' ? '基于本地知识库提问并附带原文引用' : 'Ask your local knowledge library with citations' },
     ...templates.map(template => ({ command: template.name, hint: [template.argumentHint, template.description].filter(Boolean).join(' · ') })),
     ...skills.filter(skill => skill.enabled).map(skill => ({ command: `skill:${skill.id}`, hint: language === 'zh-CN' && skill.chinese ? skill.chinese.name : skill.name === skill.id ? skill.description : skill.name })),
   ]

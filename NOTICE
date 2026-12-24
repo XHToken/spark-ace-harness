@@ -18,7 +18,7 @@ Third-party components keep their own copyright notices and licenses:
   resources/python/requirements.lock.
 - deepseek-ai/deepseek-harness (MIT) — layout, style sheets, design tokens and icon artwork of
   the web UI, copied and adapted into packages/web/src/ui; license in packages/web/src/ui/LICENSE.
-- npm dependencies listed in pnpm-lock.yaml.
+- npm dependencies listed in pnpm-lock.yaml (including defuddle (MIT), linkedom (ISC), and undici (MIT)).
 
 Model weights are not distributed in this repository or its packages. They are downloaded
 from their publishers at the revisions and checksums in resources/local-model/catalog.json

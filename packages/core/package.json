@@ -12,11 +12,15 @@
     "./storage": "./src/engine/store.js",
     "./python-environment": "./src/skills/python-env.js"
   },
-  "engines": { "node": ">=24.11" },
+  "engines": {
+    "node": ">=24.11"
+  },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.4.0",
     "ajv": "8.18.0",
+    "defuddle": "0.19.13",
     "fflate": "0.8.3",
+    "linkedom": "0.18.15",
     "undici": "8.14.1",
     "yaml": "2.9.1"
   }
