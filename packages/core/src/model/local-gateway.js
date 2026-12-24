@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { localDispatcher, localInferenceTimeout } from './inference-http.js'
 import http from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -76,13 +77,25 @@ export class LocalModelGateway {
     }
     const controller = new AbortController()
     res.on('close', () => { if (!res.writableFinished) controller.abort() })
-    let lease = null
+    let lease = null, timer
     try {
       const body = await readBody(req)
       let request
       try { request = JSON.parse(body.toString('utf8')) } catch { /* 交给下面的校验 */ }
       const modelId = String(request?.model || '')
       if (!modelId) throw Object.assign(new Error('请求缺少模型'), { status: 400 })
+      // The deadline includes the queue, cold start and retries. A streaming
+      // request keeps the existing progress watchdog and transport defaults.
+      const buffered = request?.stream !== true
+      if (buffered) {
+        const ms = localInferenceTimeout()
+        this.dispatcher ??= localDispatcher()
+        timer = setTimeout(() => {
+          controller.abort()
+          sendError(res, 504, 'Local model response timed out after ' + ms + ' ms')
+        }, ms)
+        timer.unref()
+      }
       lease = await this.acquire(modelId, controller.signal)
       const forward = () => this.fetchImpl(lease.runtime.baseURL + req.url.slice('/v1'.length), {
         method: 'POST',
@@ -93,6 +106,7 @@ export class LocalModelGateway {
         },
         body,
         signal: controller.signal,
+        ...(buffered && { dispatcher: this.dispatcher }),
       })
       let upstream, reader, first
       while (!controller.signal.aborted) {
@@ -134,6 +148,7 @@ export class LocalModelGateway {
       console.error('[local-model] 网关请求失败', error?.status || 503, error?.cause?.code || '', error?.message)
       sendError(res, error?.status || 503, error?.message || String(error))
     } finally {
+      clearTimeout(timer)
       lease?.release()
     }
   }
@@ -144,6 +159,8 @@ export class LocalModelGateway {
     this.endpoint = null
     if (!server) return
     server.closeAllConnections?.()
+    await this.dispatcher?.destroy()
+    this.dispatcher = null
     await new Promise((resolve) => server.close(() => resolve()))
   }
 }

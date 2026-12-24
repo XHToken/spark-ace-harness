@@ -13,6 +13,10 @@ Stored in `settings.json` under the data directory (`~/.sparkaceharness` by defa
 
 ---
 
+## Non-streaming local inference
+
+Set `SPARKACEHARNESS_LOCAL_INFERENCE_TIMEOUT_MS` before startup to change the local model gateway's non-streaming deadline. The default is 900000 ms (15 minutes), including queue time, model loading and retries. Use a positive integer in milliseconds up to 2147483647. If the deadline expires before headers arrive the gateway returns HTTP 504. A caller with a shorter deadline may still cancel earlier. Streaming requests and custom providers keep their existing timeouts.
+
 ## Custom Model Endpoints
 
 SparkACEHarness works with any OpenAI-compatible Chat Completions endpoint supporting streaming and tool calls (configurable under **Settings → Models**):
