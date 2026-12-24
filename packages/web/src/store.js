@@ -23,6 +23,10 @@ function applyBatch(conversation, events) {
   const copied = new Set()
   const copy = index => { if (index >= 0 && !copied.has(index)) { copied.add(index); next.messages[index] = { ...next.messages[index], parts: next.messages[index].parts.map(part => ({ ...part })) } } }
   for (const event of events) {
+    if (event.sequence !== undefined) {
+      if (event.sequence <= (next.sequence ?? 0)) continue
+      next.sequence = event.sequence
+    }
     if (event.type === 'run.finished') next.messages.forEach((_, index) => copy(index))
     else if (event.messageId) copy(next.messages.findIndex(message => message.id === event.messageId))
     applyEvent(next, event)
@@ -54,12 +58,40 @@ export const useStore = create((set, get) => ({
    */
   connect() {
     const events = new EventSource('/api/events')
-    events.addEventListener('connected', () => set({ connected: true }))
-    events.addEventListener('error', () => set({ connected: false }))
+    const pending = new Map()
+    let reconnecting = false
+    events.addEventListener('connected', () => {
+      set({ connected: true })
+      if (!reconnecting) return
+      reconnecting = false
+      void get().guard(() => get().refreshList())
+      void get().guard(() => get().refreshModels())
+      // A new stream can deliver a delta before the snapshot RPC returns.
+      // Reapply only the tail newer than that snapshot. Never resend a turn.
+      for (const id of Object.keys(get().open)) {
+        const tail = []
+        pending.set(id, tail)
+        void get().guard(async () => {
+          try {
+            const snapshot = await api('conversation', id)
+            if (pending.get(id) !== tail || !get().open[id]) return
+            set({ open: { ...get().open, [id]: applyBatch(snapshot, tail) } })
+          } finally {
+            if (pending.get(id) === tail) pending.delete(id)
+          }
+        })
+      }
+    })
+    events.addEventListener('error', () => {
+      reconnecting = true
+      pending.clear()
+      set({ connected: false })
+    })
     events.addEventListener('run-events', message => {
       const { conversationId, events: batch } = JSON.parse(message.data)
       const conversation = get().open[conversationId]
       if (!conversation) return
+      pending.get(conversationId)?.push(...batch)
       const next = applyBatch(conversation, batch)
       set({ open: { ...get().open, [conversationId]: next } })
       if (batch.some(event => event.type === 'conversation.title')) set({ conversations: get().conversations.map(item => (item.id === conversationId ? { ...item, title: next.title } : item)) })
@@ -72,7 +104,7 @@ export const useStore = create((set, get) => ({
       if (id && id !== get().currentId) void get().guard(() => get().select(id))
     }
     addEventListener('hashchange', route)
-    return () => { events.close(); removeEventListener('hashchange', route) }
+    return () => { pending.clear(); events.close(); removeEventListener('hashchange', route) }
   },
   async load() {
     const state = await api('bootstrap')

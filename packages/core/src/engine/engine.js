@@ -176,13 +176,30 @@ export class SparkACEHarness {
     return names
   }
 
+  // A live transcript may be newer than the throttled disk writes. Clone
+  // before returning so a later delta cannot change the snapshot in flight.
+  async snapshot(id) {
+    const live = this.runs.get(id)
+    if (live) return structuredClone(live.conversation)
+    await this.conversations.pendingWrites.get(id)
+    const saved = await this.conversations.get(id)
+    const started = this.runs.get(id)
+    if (started) return structuredClone(started.conversation)
+    if (saved.run) {
+      // After a restart there is no kernel left to answer an old interaction.
+      applyEvent(saved, { type: 'run.finished', error: '执行已中断，请检查结果后再继续。' })
+    }
+    return saved
+  }
+
   /**
    * Runs one user turn. Yields run events (engine/transcript.js) as they happen; the transcript is
    * saved along the way. Interactions (`interaction.requested`) wait for `respond()`.
    */
   async *send({ conversationId, text, files = [] }) {
     if (this.runs.has(conversationId)) throw new Error('这个对话正在执行，请等待完成或先停止')
-    const conversation = await this.conversations.get(conversationId)
+    const conversation = await this.snapshot(conversationId)
+    if (this.runs.has(conversationId)) throw new Error('这个对话正在执行，请等待完成或先停止')
     const controller = new AbortController(), queue = new AsyncQueue(), runId = randomUUID()
     const run = { controller, queue, steer: null, requests: new Map(), emit: null, conversation }
     this.runs.set(conversationId, run)
@@ -190,7 +207,8 @@ export class SparkACEHarness {
     const emit = event => {
       if (event.type === 'interaction.requested') run.requests.set(event.interaction.id, event.interaction)
       applyEvent(conversation, event)
-      queue.push(event)
+      conversation.sequence = (conversation.sequence ?? 0) + 1
+      queue.push({ ...event, sequence: conversation.sequence })
       if (!/delta$/.test(event.type) || Date.now() - saved > SAVE_EVERY_MS) { saved = Date.now(); void this.conversations.save(conversation) }
     }
     run.emit = emit
