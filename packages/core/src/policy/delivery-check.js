@@ -13,7 +13,7 @@ const SKIP_DIRECTORIES = new Set(['node_modules', '__pycache__'])
 const SCAN_LIMIT = 3000
 
 function officeParts(file, wanted) {
-  return unzipSync(fs.readFileSync(file), { filter: entry => wanted(entry.name) })
+  return unzipSync(Buffer.isBuffer(file) ? file : fs.readFileSync(file), { filter: entry => wanted(entry.name) })
 }
 
 function sheetRows(file) {
@@ -225,15 +225,23 @@ export function spreadsheetArithmeticProblem(file) {
   } catch { return null }
 }
 
-/** null when the file is a usable deliverable, otherwise the problem in one sentence. */
-export function deliverableProblem(file) {
+/**
+ * Return null for a usable deliverable, otherwise a single diagnostic.
+ * Callers preparing Office downloads can supply a Buffer and a display name
+ * to run the same checks before any file is written.
+ */
+export function deliverableProblem(file, officeBytes) {
   const name = path.basename(file), extension = path.extname(file).toLowerCase()
-  let stat
-  try { stat = fs.statSync(file) } catch { return `${name} does not exist.` }
-  if (!stat.size) return `${name} is empty.`
+  if (officeBytes !== undefined && (!MAIN_PART[extension] || !Buffer.isBuffer(officeBytes))) {
+    throw new TypeError('In-memory checks require an Office file name and a Buffer')
+  }
+  const input = officeBytes ?? file
+  let size
+  try { size = input === file ? fs.statSync(file).size : input.length } catch { return `${name} does not exist.` }
+  if (!size) return `${name} is empty.`
   try {
     if (MAIN_PART[extension]) {
-      const parts = officeParts(file, entry => entry === MAIN_PART[extension])
+      const parts = officeParts(input, entry => entry === MAIN_PART[extension])
       if (!parts[MAIN_PART[extension]]) return `${name} is not a valid ${extension.slice(1)} file and cannot be opened.`
       if (extension === '.docx') {
         const xml = strFromU8(parts[MAIN_PART[extension]])
@@ -245,7 +253,7 @@ export function deliverableProblem(file) {
       }
       if (extension === '.xlsx') {
         // Only a workbook with no data at all: a one-row sheet (a total, a list without findings) is valid.
-        const sheets = sheetRows(file)
+        const sheets = sheetRows(input)
         if (sheets.length && sheets.every(sheet => sheet.rows <= 1)) return `Every sheet in ${name} has at most one row. Add data if it has only headers. If one row is the complete result, explain that in your reply.`
       }
     } else if (extension === '.pdf') {
