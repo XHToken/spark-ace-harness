@@ -55,7 +55,7 @@ function engineApi({ engine, hub, uploadsDir, privacy }) {
       return { settings: engine.settings(), skills: await engine.skills(), templates: await engine.templates.list(), models: await engine.models.state(), conversations: await engine.conversations.list() }
     },
     conversations: () => engine.conversations.list(),
-    conversation: id => engine.conversations.get(id),
+    conversation: id => engine.snapshot(id),
     createConversation: workspace => engine.createConversation({ workspace: workspace ?? undefined }),
     removeConversation: id => engine.conversations.remove(id),
     renameConversation: (id, title) => engine.renameConversation(id, title),
