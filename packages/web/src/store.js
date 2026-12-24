@@ -1,3 +1,4 @@
+import { createLibraryChat } from './library-chat.js'
 import { create } from 'zustand'
 import { applyEvent } from '@sparkaceharness/core/transcript'
 
@@ -23,6 +24,8 @@ function applyBatch(conversation, events) {
   const copied = new Set()
   const copy = index => { if (index >= 0 && !copied.has(index)) { copied.add(index); next.messages[index] = { ...next.messages[index], parts: next.messages[index].parts.map(part => ({ ...part })) } } }
   for (const event of events) {
+    if (event.sequence && event.sequence <= (next.sequence || 0)) continue
+    if (event.sequence) next.sequence = event.sequence
     if (event.type === 'run.finished') next.messages.forEach((_, index) => copy(index))
     else if (event.messageId) copy(next.messages.findIndex(message => message.id === event.messageId))
     applyEvent(next, event)
@@ -45,6 +48,15 @@ export function workspaces(settings, conversations) {
 export const folderName = folder => folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder
 
 export const useStore = create((set, get) => ({
+  ...createLibraryChat(set,get),
+  kbBuild:null,
+  acceptBuild(job) {
+    if (job && job.version > (get().kbBuild?.version ?? 0)) set({kbBuild:job})
+  },
+  async startBuild(items) {
+    const state = await api('kbBuild',items)
+    get().acceptBuild(state)
+  },
   ready: false, connected: false, settings: null, skills: [], templates: [], models: null, conversations: [], currentId: null, open: {}, error: null,
   draftWorkspace: null, settingsTab: null, drawerOpen: false, extensions: null, sidebarCollapsed: stored('sidebar-collapsed', 'false') === 'true', theme: stored('theme', 'system'),
 
@@ -54,28 +66,54 @@ export const useStore = create((set, get) => ({
    */
   connect() {
     const events = new EventSource('/api/events')
-    events.addEventListener('connected', () => set({ connected: true }))
-    events.addEventListener('error', () => set({ connected: false }))
+    // Rebuild open views after a gap without replaying the user's requests.
+    let disconnected = false
+    const pending = new Map()
+    events.addEventListener('connected', () => {
+      set({ connected: true })
+      if (!disconnected) return
+      disconnected = false
+      void get().guard(() => get().refreshList())
+      void get().guard(() => get().refreshModels())
+      for (const id of Object.keys(get().open)) {
+        const tail = []
+        pending.set(id,tail)
+        void get().guard(async () => {
+          try {
+            const snapshot = await api('conversation', id)
+            if (pending.get(id) === tail && get().open[id]) {
+              set({ open:{ ...get().open, [id]:applyBatch(snapshot,tail) } })
+            }
+          } finally {
+            if (pending.get(id) === tail) pending.delete(id)
+          }
+        })
+      }
+    })
+    events.addEventListener('error', () => { disconnected = true; pending.clear(); set({ connected: false }) })
     events.addEventListener('run-events', message => {
       const { conversationId, events: batch } = JSON.parse(message.data)
       const conversation = get().open[conversationId]
       if (!conversation) return
+      pending.get(conversationId)?.push(...batch)
       const next = applyBatch(conversation, batch)
       set({ open: { ...get().open, [conversationId]: next } })
       if (batch.some(event => event.type === 'conversation.title')) set({ conversations: get().conversations.map(item => (item.id === conversationId ? { ...item, title: next.title } : item)) })
       if (batch.some(event => event.type === 'run.finished' || event.type === 'message.user')) void get().refreshList()
     })
     events.addEventListener('run-error', message => set({ error: JSON.parse(message.data).message }))
+    events.addEventListener('kb-build', message => get().acceptBuild(JSON.parse(message.data)))
     events.addEventListener('models', message => set({ models: JSON.parse(message.data) }))
     const route = () => {
       const id = routeId()
       if (id && id !== get().currentId) void get().guard(() => get().select(id))
     }
     addEventListener('hashchange', route)
-    return () => { events.close(); removeEventListener('hashchange', route) }
+    return () => { pending.clear(); events.close(); removeEventListener('hashchange', route) }
   },
   async load() {
     const state = await api('bootstrap')
+    get().acceptBuild(await api('kbBuildStatus'))
     const usable = state.models.models.some(model => model.settings) || state.settings.model.source === 'custom'
     set({ ...state, ready: true, draftWorkspace: state.settings.workspace, settingsTab: usable ? null : 'models' })
     const id = routeId()
@@ -90,16 +128,16 @@ export const useStore = create((set, get) => ({
   async guard(work) { try { return await work() } catch (error) { set({ error: error.message }) } },
   /** Opens the folder or file picker; resolves with the chosen path, or null when dismissed. */
   pick: options => api('pickPath', options),
-  async refreshList() { set({ conversations: await api('conversations') }) },
+  async refreshList() { set({ conversations: await get().api('conversations') }) },
   /** Shows the start page for a new conversation in `workspace`; the conversation is created by its first message. */
   /** Opens the extensions dialog on one tab, and on the detail of `item` when given; null closes it. */
   openExtensions(tab = 'skills', item = null) { set({ extensions: tab === null ? null : { tab, item }, drawerOpen: false }) },
   newConversation(workspace = get().draftWorkspace ?? get().settings.workspace) {
-    set({ currentId: null, draftWorkspace: workspace, drawerOpen: false })
+    set({ currentId: null, draftWorkspace: workspace, drawerOpen: false, libraryDraft:null })
     if (location.hash) history.pushState(null, '', location.pathname)
   },
   async select(id) {
-    const conversation = get().open[id] || await api('conversation', id)
+    const conversation = get().open[id] || await get().api('conversation', id)
     set({ currentId: id, drawerOpen: false, open: { ...get().open, [id]: conversation } })
     if (routeId() !== id) location.hash = `/c/${id}`
   },
@@ -113,7 +151,8 @@ export const useStore = create((set, get) => ({
     await api('removeConversation', id)
     const open = { ...get().open }; delete open[id]
     const current = get().currentId === id
-    set({ open, currentId: current ? null : get().currentId })
+    const library = {...get().library}; delete library[id]
+    set({ open, library, libraryDraft:null, currentId: current ? null : get().currentId })
     if (current) history.replaceState(null, '', location.pathname)
     await get().refreshList()
   },

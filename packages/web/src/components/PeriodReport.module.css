@@ -1,0 +1,19 @@
+.report { margin-top:20px; min-width:0; font-variant-numeric:tabular-nums }
+.head,.tabs,.trend>div { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+.head h3 { margin:0 auto 0 0 }
+.report button { font-size:13px; padding:5px 9px }
+.head button:first-of-type,.tabs button[aria-pressed=true] { background:#176554; color:white }
+.answer,.trend { padding:14px; border-radius:12px; margin-top:12px }
+.answer { background:color-mix(in srgb,#56ac94 11%,transparent); white-space:pre-wrap; line-height:1.8 }
+.trend { border:1px solid var(--line); margin-bottom:12px }
+.trend>div { justify-content:space-between; font-size:12px }
+.trend svg { color:#22927c; width:100%; display:block }
+.scroll { overflow:auto }
+.report table { border-collapse:collapse; font-size:13px; width:100% }
+.report th,.report td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap }
+.report th { background:color-mix(in srgb,#56ac94 8%,var(--surface)) }
+.report th:first-child,.report td:first-child { text-align:left; position:sticky; left:0; background:var(--surface) }
+.report td:last-child { font-size:12px; max-width:230px; white-space:normal; min-width:60px }
+.report td button { padding:2px 8px }
+.tabs { margin-top:10px; font-size:12px }
+.text { white-space:pre-wrap; padding:12px; font-size:13px }

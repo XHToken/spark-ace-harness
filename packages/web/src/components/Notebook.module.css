@@ -1,0 +1,27 @@
+.tabs,.row,.dock { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.tabs { gap:6px; margin-bottom:18px; border-bottom:1px solid var(--line); gap:12px }
+.tabs button { border:0; border-bottom:3px solid transparent; border-radius:0; padding:8px 3px; opacity:.75 }
+.tabs button[aria-pressed=true] { border-color:#19856b; opacity:1; font-weight:650 }
+.book { overflow-wrap:anywhere }
+.book h3,.book h4 { margin:16px 0 8px }
+.book button { padding:5px 9px; font-size:13px }
+.book .primary { background:#176554; color:white; border-color:#176554 }
+.book button.line,.pick button { width:100%; text-align:left; padding:10px; border:0; background:transparent; flex:1; min-width:0; overflow-wrap:anywhere }
+.book button.line:hover,.pick button:hover { background:color-mix(in srgb,#56ac94 10%,transparent) }
+.book small { display:block; opacity:.75; margin-top:4px }
+.row { margin:10px 0 }
+.row select { max-width:50%; min-width:110px }
+.input { border:1px solid var(--line); border-radius:8px; color:inherit; background:var(--surface); padding:8px 10px; font:inherit; flex:1; width:100%; min-width:120px; box-sizing:border-box }
+.pick { display:flex; align-items:center; border-top:1px solid var(--line); padding:0 6px }
+.book input[type=checkbox] { accent-color:#176554; width:16px; height:16px }
+.note,.review { padding:15px; background:color-mix(in srgb,#56ac94 10%,var(--surface)); border-radius:12px; white-space:pre-wrap }
+.note button,.fact button { margin-left:8px }
+.fact { border-top:1px solid var(--line); padding:14px 0 }
+.fact strong,.tag { padding:3px 7px; background:color-mix(in srgb,#56ac94 15%,transparent); border-radius:6px; font-size:12px }
+.fact blockquote { border-left:3px solid #4f9389; padding:0 10px; margin:8px; font-size:13px; opacity:.8 }
+.text { white-space:pre-wrap; padding:12px; background:color-mix(in srgb,currentColor 4%,transparent) }
+.scope { max-height:32dvh; overflow:auto; font-size:13px }
+.scope>div { padding:6px; border-top:1px solid var(--line) }
+.dock { position:sticky; bottom:-24px; background:var(--surface); border-top:1px solid var(--line); padding:14px 0; margin-top:14px; font-size:13px }
+.dock span { flex:1; min-width:110px }
+@media(max-width:780px){.dock{bottom:-16px}}

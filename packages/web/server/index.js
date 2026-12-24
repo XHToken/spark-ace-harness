@@ -13,7 +13,7 @@ import open from 'open'
 import { pickNativePath } from './pick-native-path.js'
 import { openPrivacyService } from './privacy.js'
 import { checkPrivacyApi, resolvePrivacyApi } from './privacy-api.js'
-import { SparkACEHarness } from '@sparkaceharness/core'
+import { SparkACEHarness, LibraryChat } from '@sparkaceharness/core'
 import { languageFrom, noticeText } from '@sparkaceharness/core/locale'
 
 export const WEB_ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -36,6 +36,12 @@ function eventHub() {
 
 /** The engine's calls, as the browser makes them. */
 function engineApi({ engine, hub, uploadsDir, privacy }) {
+  const knowledge = engine.knowledge
+  const libraryChat = new LibraryChat(engine)
+  const startBuild = items => knowledge.startBuild(items, state => { void hub.emit('kb-build',state) })
+  const requireIdle = () => {
+    if (knowledge.buildStatus?.running) throw Error('请等待当前知识库构建完成 / Build in progress')
+  }
   const stream = async (conversationId, text, files) => {
     let batch = [], timer = null
     const flush = () => { timer = null; if (batch.length) { void hub.emit('run-events', { conversationId, events: batch }); batch = [] } }
@@ -51,15 +57,81 @@ function engineApi({ engine, hub, uploadsDir, privacy }) {
     }
   }
   return {
+    kbList: () => knowledge.run('list'),
+    kbRefreshPlan: ()=>knowledge.schedule.refresh.get(),
+    kbSaveRefreshPlan(plan) { requireIdle();return knowledge.schedule.refresh.save(plan) },
+    kbSchedules: ()=>knowledge.schedule.list(),
+    kbSchedule: (action,args)=>knowledge.schedule.edit(action,args),
+    kbReport: (id,fmt)=>knowledge.schedule.download(id,fmt),
+    kbAgent: scope=>engine.knowledgeConversation(scope),
+    kbNotebook: () => knowledge.learning.store.list(),
+    kbDocument: (id,offset) => knowledge.learning.store.detail(id,offset),
+    kbTopic: id => knowledge.learning.store.topic(id),
+    kbForget(kind,id) {
+      requireIdle()
+      knowledge.learning.pending.clear()
+      knowledge.learning.store.remove(kind,id)
+    },
+    kbLearnPreview(params) {
+      requireIdle()
+      return knowledge.learning.preview(params)
+    },
+    kbLearnStart(params) {
+      requireIdle()
+      return knowledge.learning.start(params, state => { void hub.emit('kb-build',state) })
+    },
+    kbLearnStop: id => knowledge.learning.stop(id),
+    kbSample() {
+      requireIdle()
+      return knowledge.update('add', { path:path.resolve(WEB_ROOT, '../../examples/briefing') })
+    },
+    async kbFindMail(client, manual=false) {
+      const hint = manual ? await pickNativePath({ mode:'directory', title:'选择邮件存储或 EML 目录 / Select mail folder' }) : null
+      if (manual && !hint) return null
+      return knowledge.discoverMail(client,hint)
+    },
+    kbMailChildren: (id,offset) => knowledge.mailChildren(id,offset),
+    kbBuild: startBuild,
+    kbBuildStatus: () => knowledge.buildStatus,
+    kbPreviewURL: (url,browser=false) => knowledge.previewSource('online',url,browser===true),
+    kbBrowser(id,action) { requireIdle();return knowledge.browserAction(id,action) },
+    kbThreads: args=>knowledge.run('threads',args),
+    kbAliases: ()=>knowledge.run('aliases'),
+    kbAlias(args) { requireIdle();knowledge.invalidate();return knowledge.run('alias',args) },
+    kbAutomatic: ()=>knowledge.run('automatic'),
+    async kbPreviewFolder() {
+      const folder = await pickNativePath({ mode: 'directory', title: '选择本地资料目录 / Select local folder' })
+      return folder ? knowledge.previewSource('documents',folder) : null
+    },
+    kbChange(action, id) {
+      requireIdle()
+      if (!['refresh','toggle','remove'].includes(action) || !/^[a-f0-9]{24}$/.test(id)) throw new Error('Invalid action')
+      if (action === 'refresh') return startBuild([{kind:'indexed',id}])
+      return knowledge.update(action, { id })
+    },
+    kbSearch: params => knowledge.search(params),
+    kbQuestionPreview: params => knowledge.customQuestions.preview(params),
+    kbQuestionSend: params => knowledge.customQuestions.submit(params),
+    kbReview: (id,offset) => knowledge.agent.review(id,offset),
+    kbTask: params => knowledge.agent.run(params),
+    kbPeriodEvidence: (token,index) => knowledge.agent.periodEvidence(token,index),
+    kbExport: (token,format) => knowledge.agent.export(token,format),
     async bootstrap() {
       return { settings: engine.settings(), skills: await engine.skills(), templates: await engine.templates.list(), models: await engine.models.state(), conversations: await engine.conversations.list() }
     },
     conversations: () => engine.conversations.list(),
-    conversation: id => engine.conversations.get(id),
+    conversation: id => libraryChat.view(id),
+    kbChat: (id,params)=>libraryChat.ask(id,params),
+    kbChatEvidence: (id,turnId)=>libraryChat.evidence(id,turnId),
     createConversation: workspace => engine.createConversation({ workspace: workspace ?? undefined }),
-    removeConversation: id => engine.conversations.remove(id),
+    removeConversation(id) {
+      if(libraryChat.active.has(id))throw Error('请等待知识库问答完成后再删除会话。')
+      return engine.conversations.remove(id)
+    },
     renameConversation: (id, title) => engine.renameConversation(id, title),
-    send(conversationId, text, files) { stream(conversationId, text, files).catch(error => hub.emit('run-error', { conversationId, message: error.message })) },
+    send(conversationId, text, files) {
+      if(libraryChat.active.has(conversationId))throw Error('请等待知识库问答完成。')
+      stream(conversationId, text, files).catch(error => hub.emit('run-error', { conversationId, message: error.message })) },
     readPrivacySettings: () => privacy.readSettings(),
     privacyStatus: progressId => privacy.status(progressId),
     preparePrivacyEnvironment: () => privacy.prepareEnvironment(),
@@ -143,6 +215,15 @@ function createApp({ engine, hub, token, uploadsDir, frontend, privacy }) {
     await next()
   })
 
+  app.use('/api/*', async (c, next) => {
+    c.header('Cache-Control', 'no-store')
+    const origin = c.req.header('origin')
+    if ((origin && origin !== 'http://' + c.req.header('host')) ||
+        c.req.header('sec-fetch-site') === 'cross-site') return c.text('Forbidden', 403)
+    if (c.req.path.startsWith('/api/call/') && !c.req.header('content-type')?.startsWith('application/json')) return c.text('JSON required', 415)
+    await next()
+  })
+
   let activePicker
   app.post('/api/call/pickPath', async c => {
     const picker = new AbortController()
@@ -185,6 +266,7 @@ function createApp({ engine, hub, token, uploadsDir, frontend, privacy }) {
     hub.clients.add(stream)
     stream.onAbort(() => { hub.clients.delete(stream) })
     await stream.writeSSE({ event: 'connected', data: '{}' })
+    if (engine.knowledge.buildStatus) await stream.writeSSE({event:'kb-build',data:JSON.stringify(engine.knowledge.buildStatus)})
     while (!stream.aborted) { await stream.sleep(HEARTBEAT_MS); if (!stream.aborted) await stream.write(': heartbeat\n\n') }
   }))
 
@@ -205,7 +287,7 @@ function createApp({ engine, hub, token, uploadsDir, frontend, privacy }) {
  * Serves the web UI on 127.0.0.1 and opens it in the browser. Access needs the one-time link printed
  * at startup: it trades the token for an HttpOnly cookie. `dev` serves the source through Vite with HMR.
  */
-export async function startWeb({ dataDir, resourcesDir, port, openBrowser, dev }) {
+export async function startWeb({ dataDir, resourcesDir, port, openBrowser, dev, warmUp = true }) {
   if (!dev && !await fs.stat(path.join(DIST, 'index.html')).then(() => true, () => false)) throw new Error(`缺少网页构建产物 ${DIST}：请先运行 pnpm --filter @sparkaceharness/web build`)
   const uploadsDir = path.join(dataDir, 'uploads')
   await fs.rm(uploadsDir, { recursive: true, force: true })
@@ -214,7 +296,8 @@ export async function startWeb({ dataDir, resourcesDir, port, openBrowser, dev }
   const engine = await SparkACEHarness.open({ dataDir, resourcesDir, onModelsChange() {
     modelsTimer ??= setTimeout(async () => { modelsTimer = null; void hub.emit('models', await engine.models.state()) }, 200)
   } })
-  engine.warmUp()
+  if (warmUp) engine.warmUp()
+  engine.knowledge.schedule.start(state=>{ void hub.emit('kb-build',state) })
   const token = randomBytes(32).toString('base64url')
   const frontend = dev ? { middlewares: null } : null
   const privacy = await openPrivacyService({
@@ -233,7 +316,7 @@ export async function startWeb({ dataDir, resourcesDir, port, openBrowser, dev }
     server.once('close', () => { void vite.close() })
   }
   const url = `http://127.0.0.1:${server.address().port}/auth?token=${token}`
-  privacy.prepareEnvironment()
+  if (warmUp) privacy.prepareEnvironment()
   if (openBrowser) await open(url)
   return {
     url,

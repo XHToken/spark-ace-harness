@@ -1,0 +1,19 @@
+.controls { display:flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0 }
+.controls .toggle,.controls select {
+  display:inline-flex; align-items:center; gap:5px; min-height:32px;
+  color:var(--dsw-alias-label-secondary); background:transparent; border:1px solid transparent;
+  border-radius:20px; padding:4px 9px; white-space:nowrap; font:inherit; font-size:13px; cursor:pointer;
+}
+.controls .toggle[aria-pressed=true] { background:color-mix(in srgb,#409780 14%,transparent); color:#176554 }
+:global(body[data-ds-dark-theme]) .controls .toggle[aria-pressed=true] { color:#91dec6 }
+.controls select { max-width:145px; min-width:0; text-overflow:ellipsis; background:var(--dsw-specific-selector) }
+.controls option,.controls optgroup { color:CanvasText; background:Canvas }
+.controls .toggle:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover) }
+.controls :disabled { cursor:default; opacity:.65 }
+@container (max-width:600px) {
+  .controls select { max-width:102px }
+  .controls .toggle { padding:4px 6px; font-size:12px }
+}
+@container (max-width:410px) {
+  .controls .toggle svg+span { display:none }
+}

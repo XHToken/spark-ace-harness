@@ -1,3 +1,5 @@
+export { Knowledge } from './knowledge/service.js'
+export { LibraryChat } from './knowledge/chat.js'
 export { SparkACEHarness, TOOL_MODES, validateSettings } from './engine/engine.js'
 export { applyEvent, emptyTranscript } from './engine/transcript.js'
 export { resolveResources } from './engine/resources.js'

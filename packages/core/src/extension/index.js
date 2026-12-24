@@ -14,7 +14,7 @@ import { registerToolGuidelines } from './prompt-sections.js'
 import { registerArtifactTool } from './artifact-tool.js'
 import { GATE_READY_COMMAND, PERMISSION_TITLE, QUESTION_TITLE } from '../harness/protocol.js'
 
-const skillToolName = name => /^skills_(?:list|load|read_resource|op_[a-z0-9_]+)$/.test(name)
+const skillToolName = name => /^skills_(?:list|load|read_resource|kb_[a-z_]+|op_[a-z0-9_]+)$/.test(name)
 
 // Loaded only as an explicit, application-owned kernel extension (--no-extensions). Every tool call
 // is gated, including reads; the host approval policy decides each invocation.

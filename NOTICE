@@ -23,3 +23,9 @@ Third-party components keep their own copyright notices and licenses:
 Model weights are not distributed in this repository or its packages. They are downloaded
 from their publishers at the revisions and checksums in resources/local-model/catalog.json
 and remain under their own licenses.
+
+Local library dependencies
+- playwright-core (Apache-2.0), for opt-in browser capture. Browsers are installed separately.
+- zstandard (BSD-3-Clause), for supported compressed mail stores.
+- undici (MIT), for timeouts on local inference requests.
+- linkedom (ISC), for web interaction tests only.
