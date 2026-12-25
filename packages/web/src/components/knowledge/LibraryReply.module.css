@@ -140,3 +140,5 @@
   gap: 8px;
   font-size: 12.5px;
 }
+
+.evidenceNotice { margin-top: 6px; color: var(--dsw-alias-state-success-label, #27734a); font-size: 11px; }

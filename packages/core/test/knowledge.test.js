@@ -9,6 +9,9 @@ import { KnowledgeStore } from '../src/knowledge/store.js'
 import {
   canonicalRoot,
   extractHtmlMarkdown,
+  extractEmlSections,
+  extractEmlDocument,
+  isAllowedWebIp,
   isPublicIp,
   scanLocalFolder,
   validatePublicWebUrl,
@@ -57,8 +60,11 @@ test('URL and IP guards block private networks, localhost, credentials, and non-
   assert.equal(isPublicIp('169.254.169.254'), false)
   assert.equal(isPublicIp('172.16.0.1'), false)
   assert.equal(isPublicIp('::1'), false)
+  assert.equal(isAllowedWebIp('10.0.98.12'), true)
+  assert.equal(isAllowedWebIp('192.168.1.1'), false)
 
   assert.equal(validatePublicWebUrl('https://docs.example.org/guide').href, 'https://docs.example.org/guide')
+  assert.equal(validatePublicWebUrl('https://10.0.98.12/internal').hostname, '10.0.98.12')
   for (const bad of [
     'http://docs.example.org/guide',
     'https://localhost/secret',
@@ -94,12 +100,48 @@ test('canonicalRoot resolves macOS/OS temp aliases while scanLocalFolder blocks 
   assert.deepEqual(files.map(f => f.relPath), ['ok.md'])
 })
 
+test('mail source indexes EML locally without preparing the managed Python runtime', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-mail-'))
+  const mailDir = path.join(dir, 'mail')
+  await fs.mkdir(mailDir)
+  const eml = [
+    'From: Alice <alice@example.com>',
+    'To: Bob <bob@example.com>',
+    'Subject: =?UTF-8?B?5Lya6K6u56Gu6K6k?=',
+    'Date: Wed, 24 Dec 2026 10:00:00 +0800',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    '星港项目二期将在本周完成验收。',
+  ].join('\r\n')
+  await fs.writeFile(path.join(mailDir, 'message.eml'), eml, 'utf8')
+  const kb = new KnowledgeService({ dataDir: dir, python: null, pythonStatus: { state: 'failed' }, settings: () => ({ model: { source: 'custom' } }) })
+  t.after(() => kb.close())
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  await kb.initialize()
+
+  const sections = extractEmlSections(Buffer.from(eml, 'utf8'))
+  assert.match(sections[0].text, /主题：会议确认/)
+  assert.match(sections[0].text, /星港项目二期/)
+  const mailDocument = extractEmlDocument(Buffer.from(eml, 'utf8'))
+  assert.equal(mailDocument.metadata.senderAddress, 'alice@example.com')
+  assert.equal(mailDocument.metadata.parentIds.length, 0)
+
+  const source = await kb.addMailFolder(mailDir)
+  assert.equal(source.kind, 'mail')
+  assert.equal(source.docCount, 1)
+  const result = kb.search({ query: '星港项目 验收' })
+  assert.equal(result.hits.length, 1)
+  assert.match(result.hits[0].text, /星港项目二期/)
+  const threads = kb.mailThreads({ query: '会议确认' })
+  assert.equal(threads.length, 1)
+  assert.equal(threads[0].messages[0].senderAddress, 'alice@example.com')
+})
+
 test('KnowledgeStore persists sources, incremental docs, BM25 FTS5 search, notes, and topics', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-store-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
-
   const store = new KnowledgeStore(path.join(dir, 'library.db'))
   t.after(() => store.close())
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
 
   const src = store.createSource({ kind: 'folder', name: '项目文档', uri: path.join(dir, 'docs') })
   const doc1 = store.upsertDocument(src.id, {
@@ -164,7 +206,6 @@ test('KnowledgeStore persists sources, incremental docs, BM25 FTS5 search, notes
 
 test('KnowledgeService end-to-end: upload, sample import, local Q&A, note/topic distillation, custom redaction preview, and isolated chat', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-service-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
 
   // Stand-in local & custom OpenAI-compatible model server
   const receivedBodies = []
@@ -212,6 +253,7 @@ test('KnowledgeService end-to-end: upload, sample import, local Q&A, note/topic 
   kb.defaultDocsDir = path.join(dir, 'default-docs')
   await kb.initialize()
   t.after(() => kb.close())
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
 
   // 1. Import samples + upload custom file to default knowledge folder
   await kb.importSamples()

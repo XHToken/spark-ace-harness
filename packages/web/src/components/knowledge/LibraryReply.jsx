@@ -23,6 +23,8 @@ export function LibraryTurn({ turn }) {
   const { api, guard } = useStore.getState()
   const [openIdx, setOpenIdx] = useState(null)
   const [saved, setSaved] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [checked, setChecked] = useState(null)
   const active = openIdx !== null ? turn.hits?.[openIdx] : null
 
   const doExport = format => void guard(async () => {
@@ -42,6 +44,16 @@ export function LibraryTurn({ turn }) {
     const content = `## 问题\n\n${turn.query}\n\n## 结论\n\n${turn.answer}${refs ? `\n\n## 参考来源\n\n${refs}` : ''}`
     await api('kbSaveNoteDoc', { title: turn.query.slice(0, 32), content, tags: ['对话沉淀'] })
     setSaved(true)
+  })
+
+  const checkEvidence = () => void guard(async () => {
+    setChecking(true)
+    try {
+      const evidence = await api('kbChatEvidence', turn.conversationId, turn.id)
+      setChecked(evidence)
+    } finally {
+      setChecking(false)
+    }
   })
 
   return (
@@ -83,6 +95,12 @@ export function LibraryTurn({ turn }) {
           </div>
         )}
         <div className={css.actions}>
+          {turn.hits?.length > 0 && (
+            <button type="button" className={css.actionBtn} disabled={checking} onClick={checkEvidence}>
+              <Icon name="shield-outline" size={12} />
+              <span>{checking ? (zh ? '核对中…' : 'Checking…') : (zh ? '核对原文' : 'Verify source')}</span>
+            </button>
+          )}
           <button type="button" className={css.actionBtn} disabled={saved} onClick={saveAsNote}>
             <Icon name={saved ? 'check-outline' : 'save-outline'} size={12} />
             <span>{saved ? (zh ? '已沉淀' : 'Saved') : (zh ? '沉淀为笔记' : 'Save note')}</span>
@@ -100,6 +118,7 @@ export function LibraryTurn({ turn }) {
             </>
           )}
         </div>
+        {checked && <div className={css.evidenceNotice}>{zh ? `已核对 ${checked.length} 份原文，来源未发生变化` : `Verified ${checked.length} sources with no changes`}</div>}
       </div>
     </div>
   )

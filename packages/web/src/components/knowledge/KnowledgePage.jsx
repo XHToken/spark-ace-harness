@@ -61,6 +61,13 @@ export function KnowledgePage({ onBack }) {
   const [webFormOpen, setWebFormOpen] = useState(false)
   const [webUrl, setWebUrl] = useState('')
   const [webBusy, setWebBusy] = useState(false)
+  const [webBrowser, setWebBrowser] = useState(false)
+  const [mailFormOpen, setMailFormOpen] = useState(false)
+  const [mailCandidates, setMailCandidates] = useState([])
+  const [mailChildren, setMailChildren] = useState({})
+  const [mailBusy, setMailBusy] = useState(false)
+  const [folderBusy, setFolderBusy] = useState(false)
+  const [buildBusy, setBuildBusy] = useState(false)
   const [refreshMenuOpen, setRefreshMenuOpen] = useState(false)
   const uploadInputRef = useRef(null)
 
@@ -76,6 +83,9 @@ export function KnowledgePage({ onBack }) {
   const [distillBusy, setDistillBusy] = useState(false)
   const [topicName, setTopicName] = useState('')
   const [topicBusy, setTopicBusy] = useState(false)
+  const [toolQuery, setToolQuery] = useState('')
+  const [toolResult, setToolResult] = useState(null)
+  const [toolBusy, setToolBusy] = useState(false)
   const [flash, setFlash] = useState('')
 
   const showFlash = msg => {
@@ -86,7 +96,7 @@ export function KnowledgePage({ onBack }) {
   async function refreshAll() {
     const [ov, docs, tps] = await Promise.all([
       api('kbOverview'),
-      api('kbDocuments', { search: docSearch }),
+      api('kbDocuments', { search: docSearch, limit: 2000 }),
       api('kbTopics'),
     ])
     setOverview(ov)
@@ -104,7 +114,7 @@ export function KnowledgePage({ onBack }) {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void guard(async () => setDocuments(await api('kbDocuments', { search: docSearch })))
+      void guard(async () => setDocuments(await api('kbDocuments', { search: docSearch, limit: 2000 })))
     }, 150)
     return () => clearTimeout(timer)
   }, [docSearch])
@@ -164,9 +174,68 @@ export function KnowledgePage({ onBack }) {
     const folder = await pick({ mode: 'directory', title: zh ? '选择文件夹' : 'Select folder' })
     if (!folder) return
     await guard(async () => {
-      const added = await api('kbAddFolder', folder)
+      setFolderBusy(true)
+      showFlash(zh ? '正在读取文件列表…' : 'Reading the file list…')
+      try {
+        const added = await api('kbPrepareFolder', folder)
+        await refreshAll()
+        showFlash(zh ? `已选择「${added.name}」，待构建 ${added.preview.fileCount} 个文件` : `Selected ${added.name}, ${added.preview.fileCount} files pending`)
+      } finally {
+        setFolderBusy(false)
+      }
+    })
+  }
+
+  async function addMailFolder(folder, logical = false, name = '', keepOpen = false) {
+    if (!folder) return
+    setMailBusy(true)
+    try {
+      const added = await api(logical ? 'kbPrepareMailLogical' : 'kbPrepareMailFolder', folder, name)
+      if (!keepOpen) {
+        setMailFormOpen(false)
+        setMailCandidates([])
+      }
       await refreshAll()
-      showFlash(zh ? `已接入「${added.name}」（${added.docCount} 篇）` : `Added ${added.name}`)
+      showFlash(zh ? `已选择邮件「${added.name}」，待构建 ${added.preview.fileCount} 封` : `Selected mail ${added.name}, ${added.preview.fileCount} messages pending`)
+    } finally {
+      setMailBusy(false)
+    }
+  }
+
+  async function handleManualMailFolder() {
+    const folder = await pick({ mode: 'directory', title: zh ? '选择邮件文件夹（EML）' : 'Select mail folder (EML)' })
+    if (folder) await guard(() => addMailFolder(folder))
+  }
+
+  async function handleMailChildren(folder) {
+    await guard(async () => {
+      const children = await api('kbMailChildren', folder)
+      setMailChildren(current => ({ ...current, [folder]: children }))
+    })
+  }
+
+  function toggleLogicalChildren(item) {
+    setMailChildren(current => current[item.path] ? (() => { const next = { ...current }; delete next[item.path]; return next })() : ({ ...current, [item.path]: item.children || [] }))
+  }
+
+  async function handleAddMailFolder() {
+    await guard(async () => {
+      setMailBusy(true)
+      setMailFormOpen(true)
+      setMailCandidates([])
+      showFlash(zh ? '正在自动识别邮件目录…' : 'Looking for local mail folders…')
+      try {
+        const candidates = await api('kbDiscoverMail')
+        setMailCandidates(candidates)
+        if (candidates.length === 1) {
+          await addMailFolder(candidates[0].path)
+        } else {
+          setMailFormOpen(true)
+          if (!candidates.length) showFlash(zh ? '没有自动找到 EML 邮件目录，请手动选择' : 'No EML folder found. Select one manually.')
+        }
+      } finally {
+        setMailBusy(false)
+      }
     })
   }
 
@@ -175,16 +244,48 @@ export function KnowledgePage({ onBack }) {
     if (!webUrl.trim()) return
     setWebBusy(true)
     try {
-      const added = await api('kbAddWeb', webUrl.trim())
+      const added = await api('kbPrepareWeb', webUrl.trim(), '', webBrowser)
       setWebUrl('')
       setWebFormOpen(false)
       await refreshAll()
-      showFlash(zh ? `已导入「${added.name}」` : `Imported ${added.name}`)
+      showFlash(zh ? `已选择网页「${added.name}」，点击下方按钮开始构建` : `Selected ${added.name}. Build it below.`)
     } catch (error) {
       useStore.setState({ error: error.message })
     } finally {
       setWebBusy(false)
     }
+  }
+
+  async function handleBuildKnowledge() {
+    if (buildBusy || kbBuild?.running) return
+    await guard(async () => {
+      setBuildBusy(true)
+      showFlash(zh ? '正在构建/更新知识库…' : 'Building/updating the knowledge library…')
+      try {
+        await api('kbBuildKnowledge')
+        await refreshAll()
+        showFlash(zh ? '知识库构建/更新完成' : 'Knowledge library build/update complete')
+      } finally {
+        setBuildBusy(false)
+      }
+    })
+  }
+
+  async function handleKnowledgeTools() {
+    if (toolBusy || !toolQuery.trim()) return
+    await guard(async () => {
+      setToolBusy(true)
+      try {
+        const [threads, decisions, statistics] = await Promise.all([
+          api('kbMailThreads', { query: toolQuery, sourceId: qaScope }),
+          api('kbMailDecision', { query: toolQuery, sourceId: qaScope }),
+          api('kbStatistics', { query: toolQuery, sourceId: qaScope }),
+        ])
+        setToolResult({ threads, decisions, statistics })
+      } finally {
+        setToolBusy(false)
+      }
+    })
   }
 
   async function handleImportSamples() {
@@ -264,8 +365,15 @@ export function KnowledgePage({ onBack }) {
   async function handleDistill(docId) {
     setDistillBusy(true)
     try {
-      const updated = await api('kbDistillNote', docId)
-      setDocDetail(updated)
+      const task = await api('kbStartDistill', docId)
+      let status = task
+      while (status.state === 'running') {
+        await new Promise(resolve => setTimeout(resolve, 700))
+        status = await api('kbDistillStatus', task.id)
+      }
+      if (status.state === 'failed') throw new Error(status.error || '总结任务失败')
+      if (status.state === 'stopped') throw new Error('总结任务已停止')
+      setDocDetail(await api('kbDocumentDetail', docId))
       await refreshAll()
     } catch (error) {
       useStore.setState({ error: error.message })
@@ -322,6 +430,11 @@ export function KnowledgePage({ onBack }) {
             <Icon name="layers-outline" size={14} />
             <span>{zh ? '主题' : 'Topics'}</span>
             {stats.topicCount > 0 && <span className={css.tabCount}>{stats.topicCount}</span>}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'tools'}
+            className={clsx(css.tab, tab === 'tools' && css.tabActive)} onClick={() => setTab('tools')}>
+            <Icon name="mail-read-outline" size={14} />
+            <span>{zh ? '邮件/日报' : 'Mail / Reports'}</span>
           </button>
         </nav>
 
@@ -396,9 +509,13 @@ export function KnowledgePage({ onBack }) {
           </div>
 
           <div className={css.addActions}>
-            <button type="button" className={css.addBtn} onClick={() => void handleAddFolder()}>
+            <button type="button" className={css.addBtn} disabled={folderBusy} onClick={() => void handleAddFolder()}>
               <Icon name="folder-open-outline" size={14} />
               <span>{zh ? '文件夹' : 'Folder'}</span>
+            </button>
+            <button type="button" className={css.addBtn} disabled={mailBusy} onClick={() => void handleAddMailFolder()}>
+              <Icon name="mail-unread-outline" size={14} />
+              <span>{zh ? '邮件' : 'Mail'}</span>
             </button>
             <button type="button" className={css.addBtn} onClick={() => setWebFormOpen(v => !v)}>
               <Icon name="globe-outline" size={14} />
@@ -410,6 +527,8 @@ export function KnowledgePage({ onBack }) {
             <form className={css.webAddBox} onSubmit={handleAddWeb}>
               <input className={css.input} type="url" required placeholder="https://..." value={webUrl}
                 onChange={e => setWebUrl(e.target.value)} />
+              <label className={css.browserOption}><input type="checkbox" checked={webBrowser} onChange={e => setWebBrowser(e.target.checked)} />
+                <span>{zh ? '浏览器模式（企业内网或需要登录）' : 'Browser mode (intranet or sign-in)'}</span></label>
               <div className={css.rowBetween}>
                 <button type="button" className={css.ghostBtn} onClick={() => setWebFormOpen(false)}>{t('取消')}</button>
                 <button type="submit" className={clsx(css.primaryBtn, css.primaryBtnSm)} disabled={webBusy}>
@@ -417,6 +536,34 @@ export function KnowledgePage({ onBack }) {
                 </button>
               </div>
             </form>
+          )}
+
+          {mailFormOpen && (
+            <div className={css.mailAddBox}>
+              <div className={css.mailAddTitle}>{mailBusy ? (zh ? '正在扫描邮件目录和 Coremail 账号…' : 'Scanning mail folders and Coremail accounts…') : (zh ? '自动发现的 EML 邮件目录' : 'Discovered EML folders')}</div>
+              {mailBusy && !mailCandidates.length && <div className={css.mailLoading}><span className={css.loadingDot} />{zh ? '正在读取目录和邮件元数据，请稍候…' : 'Reading folders and mail metadata…'}</div>}
+              {mailCandidates.map(item => (
+                <div key={item.path} className={css.mailCandidateGroup}>
+                  <div className={css.mailCandidateLine}>
+                    <button type="button" className={clsx(css.mailCandidate, !item.supported && css.mailCandidateUnsupported)} disabled={mailBusy || item.supported === false}
+                      onClick={() => item.logical && item.children?.length ? toggleLogicalChildren(item) : void guard(() => addMailFolder(item.path, item.logical, item.name, true))}>
+                      <span className={css.mailCandidateName}>{item.client === 'Coremail' && item.name.toLowerCase() === 'mails' ? (zh ? '邮件' : 'Mail') : item.client === 'Coremail' && item.name.toLowerCase() === 'archmails' ? (zh ? '归档邮件' : 'Archive') : item.name}</span>
+                      <span className={css.mailCandidateMeta}>{item.supported === false ? (zh ? item.reason : 'Export to EML first') : item.recursive && !item.count ? (zh ? `${item.client} · 递归目录` : `${item.client} · recursive`) : `${item.client} · ${item.count} ${zh ? '封' : 'messages'}`}</span>
+                    </button>
+                    {item.supported !== false && <button type="button" className={css.ghostBtn}
+                      onClick={() => item.recursive ? void guard(() => addMailFolder(item.path, item.logical, item.name, true)) : void handleMailChildren(item.path)}>
+                      {item.recursive ? (zh ? '选择' : 'Select') : (zh ? '展开' : 'Expand')}
+                    </button>}
+                  </div>
+                  {mailChildren[item.path]?.map(child => <button key={child.path} type="button" className={css.mailChild} onClick={() => void guard(() => addMailFolder(child.path, true, child.name, true))}>{child.name} · {child.count} {zh ? '封' : 'messages'}</button>)}
+                </div>
+              ))}
+              {!mailCandidates.length && <div className={css.mailEmpty}>{zh ? '未找到标准 EML 目录' : 'No standard EML folder found'}</div>}
+              <div className={css.rowBetween}>
+                <button type="button" className={css.ghostBtn} onClick={() => void handleManualMailFolder()}>{zh ? '手动选择' : 'Choose manually'}</button>
+                <button type="button" className={css.ghostBtn} onClick={() => setMailFormOpen(false)}>{t('取消')}</button>
+              </div>
+            </div>
           )}
 
           <div className={css.treeCard}>
@@ -429,6 +576,7 @@ export function KnowledgePage({ onBack }) {
               {sources.map(src => {
                 const expanded = docSearch.trim() ? true : !collapsedSources.has(src.id)
                 const srcDocs = docsBySource.get(src.id) || []
+                const previewFiles = !srcDocs.length && !docSearch.trim() ? (src.preview?.files || []) : []
                 const syncing = kbBuild?.running && kbBuild.sourceId === src.id
                 const pct = syncing && kbBuild.total > 0 ? Math.min(100, Math.round((kbBuild.processed / kbBuild.total) * 100)) : 0
                 return (
@@ -438,11 +586,18 @@ export function KnowledgePage({ onBack }) {
                         <Icon name="triangle-right-fill" size={10} />
                       </span>
                       <span className={css.sourceTitle} title={src.uri}>{src.name}</span>
+                      {src.status === 'pending' && <span className={css.sourcePending}>{zh ? '待构建' : 'Pending'}</span>}
                       <span className={css.sourceActions} onClick={e => e.stopPropagation()}>
                         {src.kind !== 'web' && (
                           <button type="button" className={css.miniBtn} title={zh ? '打开目录' : 'Open folder'}
                             onClick={() => void guard(() => api('openPath', src.uri))}>
                             <Icon name="folder-open-outline" size={13} />
+                          </button>
+                        )}
+                        {src.kind === 'web' && (
+                          <button type="button" className={css.miniBtn} title={zh ? '浏览器登录' : 'Browser sign-in'}
+                            onClick={() => void guard(async () => { await api('kbBrowserLogin', src.id); await refreshAll(); showFlash(zh ? '浏览器已打开，请登录后刷新该来源' : 'Browser opened. Sign in, then refresh this source.') })}>
+                            <Icon name="remote-connection-outline" size={13} />
                           </button>
                         )}
                         <button type="button" className={css.miniBtn} title={zh ? '刷新索引' : 'Sync'} disabled={syncing}
@@ -469,8 +624,18 @@ export function KnowledgePage({ onBack }) {
 
                     {expanded && (
                       <div className={css.docList}>
-                        {!srcDocs.length && !docSearch && (
-                          <div className={css.emptyTree}>{zh ? '暂无文档' : 'Empty'}</div>
+                        {previewFiles.map(file => (
+                          <div key={`preview:${file}`} className={clsx(css.docRow, css.docRowPending)} title={file}>
+                            <FileTypeIcon path={file} size={20} />
+                            <span className={css.docRowTitle}>{file}</span>
+                            <span className={css.previewPendingLabel}>{zh ? '待构建' : 'Pending'}</span>
+                          </div>
+                        ))}
+                        {!srcDocs.length && !previewFiles.length && !docSearch && (
+                          <div className={css.emptyTree}>{src.kind === 'mail' ? (zh ? '暂无邮件' : 'No mail') : (zh ? '暂无文档' : 'Empty')}</div>
+                        )}
+                        {previewFiles.length < (src.preview?.fileCount || 0) && (
+                          <div className={css.previewMore}>{zh ? `还有 ${src.preview.fileCount - previewFiles.length} 个文件待构建` : `${src.preview.fileCount - previewFiles.length} more files pending`}</div>
                         )}
                         {srcDocs.map(doc => (
                           <div key={doc.id}
@@ -490,6 +655,22 @@ export function KnowledgePage({ onBack }) {
                 )
               })}
             </div>
+          </div>
+          <div className={css.buildPanel}>
+            {kbBuild?.running && (
+              <div className={css.buildProgress}>
+                <div className={css.buildProgressHead}>
+                  <span>{zh ? `正在处理：${kbBuild.sourceName || '知识库'}${kbBuild.batchTotal ? `（来源 ${kbBuild.batchIndex}/${kbBuild.batchTotal}）` : ''}` : `Processing ${kbBuild.sourceName || 'library'}${kbBuild.batchTotal ? ` (${kbBuild.batchIndex}/${kbBuild.batchTotal})` : ''}`}</span>
+                  <span>{kbBuild.total > 0 ? `${Math.min(100, Math.round((kbBuild.processed / kbBuild.total) * 100))}%` : '…'}</span>
+                </div>
+                <div className={css.buildProgressTrack}>
+                  <div className={css.buildProgressFill} style={{ width: `${kbBuild.total > 0 ? Math.max(4, Math.round((kbBuild.processed / kbBuild.total) * 100)) : 4}%` }} />
+                </div>
+              </div>
+            )}
+            <button type="button" className={css.primaryBtn} disabled={buildBusy || kbBuild?.running} onClick={() => void handleBuildKnowledge()}>
+              {kbBuild?.running || buildBusy ? (zh ? '正在构建…' : 'Building…') : (zh ? '构建 / 更新知识库' : 'Build / Update Library')}
+            </button>
           </div>
         </aside>
 
@@ -532,6 +713,15 @@ export function KnowledgePage({ onBack }) {
                     <article key={item.id} className={css.qaItem}>
                       <div className={css.qaQuestion}>{item.query}</div>
                       <div className={css.qaAnswer}><Markdown text={item.answer} /></div>
+                      {item.daily && item.exportToken && (
+                        <div className={css.dailyExportBar}>
+                          <span>{zh ? '已生成逐日统计，可直接下载表格' : 'Daily rows are ready to download'}</span>
+                          <div className={css.dailyExportActions}>
+                            <button type="button" className={css.actionBtn} onClick={() => void handleExport(item, 'docx')}>Word</button>
+                            <button type="button" className={css.actionBtn} onClick={() => void handleExport(item, 'xlsx')}>Excel</button>
+                          </div>
+                        </div>
+                      )}
                       {item.hits?.length > 0 && (
                         <>
                           <div className={css.citationsRow}>
@@ -820,6 +1010,43 @@ export function KnowledgePage({ onBack }) {
                       </div>
                     </article>
                   ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'tools' && (
+            <div className={css.toolsWrap}>
+              <div className={css.toolsInner}>
+                <form className={css.toolSearch} onSubmit={event => { event.preventDefault(); void handleKnowledgeTools() }}>
+                  <input className={css.input} value={toolQuery} onChange={event => setToolQuery(event.target.value)}
+                    placeholder={zh ? '输入邮件主题、项目名或日报日期与指标…' : 'Search mail threads or daily reports…'} />
+                  <button type="submit" className={css.primaryBtn} disabled={toolBusy || !toolQuery.trim()}>
+                    {toolBusy ? (zh ? '查询中…' : 'Searching…') : (zh ? '本地查询' : 'Search locally')}
+                  </button>
+                </form>
+                {!toolResult ? (
+                  <div className={css.emptyState}><div className={css.emptyIcon}><Icon name="mail-read-outline" size={22} /></div><h2 className={css.emptyTitle}>{zh ? '邮件线程和日报统计只在本机处理' : 'Mail threads and report statistics stay local'}</h2></div>
+                ) : (
+                  <>
+                    <section className={css.toolCard}>
+                      <h3>{zh ? '邮件线程' : 'Mail threads'}</h3>
+                      {!toolResult.threads.length ? <div className={css.toolEmpty}>{zh ? '没有找到匹配线程' : 'No matching threads'}</div> : toolResult.threads.map(thread => (
+                        <article key={thread.id} className={css.toolItem}>
+                          <strong>{thread.subject || '(无主题)'}</strong>
+                          {thread.messages.slice(0, 3).map(message => <div key={message.docId} className={css.toolMeta}>{message.sender} · {message.sentAt ? new Date(message.sentAt).toLocaleString() : ''}<br />{message.body.slice(0, 240)}</div>)}
+                        </article>
+                      ))}
+                    </section>
+                    <section className={css.toolCard}>
+                      <h3>{zh ? '明确决策' : 'Explicit decisions'}</h3>
+                      {!toolResult.decisions.length ? <div className={css.toolEmpty}>{zh ? '没有找到明确决策句' : 'No explicit decisions found'}</div> : toolResult.decisions.map(item => <div key={`${item.docId}-${item.sentence}`} className={css.toolItem}><strong>{item.sentence}</strong><div className={css.toolMeta}>{item.sender} · {item.sentAt ? new Date(item.sentAt).toLocaleString() : ''}</div></div>)}
+                    </section>
+                    <section className={css.toolCard}>
+                      <h3>{zh ? '日报统计' : 'Daily report statistics'}</h3>
+                      {!toolResult.statistics.rows.length ? <div className={css.toolEmpty}>{zh ? '没有识别到带业务日期和指标的日报' : 'No parseable daily reports found'}</div> : <div className={css.tableWrap}><table className={css.toolTable}><thead><tr><th>{zh ? '日期' : 'Day'}</th><th>{zh ? '来源' : 'Title'}</th>{toolResult.statistics.metrics.map(metric => <th key={metric}>{metric}</th>)}</tr></thead><tbody>{toolResult.statistics.rows.map(row => <tr key={`${row.day}-${row.title}`}><td>{row.day}</td><td>{row.title}</td>{toolResult.statistics.metrics.map(metric => <td key={metric}>{row[metric] ?? '—'}</td>)}</tr>)}</tbody></table></div>}
+                    </section>
+                  </>
                 )}
               </div>
             </div>
