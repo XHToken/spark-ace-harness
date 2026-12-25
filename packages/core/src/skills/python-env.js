@@ -61,9 +61,16 @@ export class PythonEnvironment {
     if (digest === true) return this
     await fs.mkdir(this.root, { recursive: true })
     if (this.uvStorageRoot !== this.root) await fs.mkdir(this.uvStorageRoot, { recursive: true })
+    const configuredPythonMirror = this.uvEnv.UV_PYTHON_INSTALL_MIRROR || process.env.UV_PYTHON_INSTALL_MIRROR
+    const pythonMirror = configuredPythonMirror && !/pypi(?:\.|\/).*\/simple\/?$/i.test(configuredPythonMirror)
+      ? configuredPythonMirror
+      : 'https://github.com/astral-sh/python-build-standalone/releases/download'
     const options = {
       env: {
         ...process.env, ...this.uvEnv, UV_PYTHON_PREFERENCE: 'only-managed',
+        // A PyPI simple index cannot serve uv's CPython build archives. Keep
+        // the package index independent from the managed-Python mirror.
+        UV_PYTHON_INSTALL_MIRROR: pythonMirror,
         UV_PYTHON_INSTALL_DIR: path.join(this.uvStorageRoot, 'uv-python'),
         UV_CACHE_DIR: path.join(this.uvStorageRoot, 'uv-cache'),
       },

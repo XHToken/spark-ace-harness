@@ -12,7 +12,7 @@ PRAGMA temp_store = MEMORY;
 
 CREATE TABLE IF NOT EXISTS sources (
   id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('default', 'folder', 'web')),
+  kind TEXT NOT NULL CHECK (kind IN ('default', 'folder', 'mail', 'web')),
   name TEXT NOT NULL,
   uri TEXT NOT NULL UNIQUE,
   enabled INTEGER NOT NULL DEFAULT 1,
@@ -37,6 +37,30 @@ CREATE TABLE IF NOT EXISTS documents (
   chunk_count INTEGER NOT NULL DEFAULT 0,
   indexed_at INTEGER NOT NULL,
   UNIQUE(source_id, rel_path)
+);
+
+CREATE TABLE IF NOT EXISTS mail_messages (
+  doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL DEFAULT '',
+  sender TEXT NOT NULL DEFAULT '',
+  sender_address TEXT NOT NULL DEFAULT '',
+  recipients TEXT NOT NULL DEFAULT '',
+  sent_at INTEGER,
+  message_id TEXT NOT NULL DEFAULT '',
+  parent_ids_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_messages_sent ON mail_messages(sent_at);
+CREATE INDEX IF NOT EXISTS idx_mail_messages_sender ON mail_messages(sender_address);
+
+CREATE TABLE IF NOT EXISTS mail_batches (
+  source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  error TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (source_id, rel_path)
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -117,6 +141,57 @@ export class KnowledgeStore {
     this.dbPath = dbPath
     this.db = new DatabaseSync(dbPath)
     this.db.exec(SCHEMA_SQL)
+    this.#migrateMailSourceKind()
+    this.#ensureMailMessageColumns()
+  }
+
+  #ensureMailMessageColumns() {
+    const columns = new Set(this.db.prepare('PRAGMA table_info(mail_messages)').all().map(row => row.name))
+    const additions = [
+      ['subject', "TEXT NOT NULL DEFAULT ''"],
+      ['sender', "TEXT NOT NULL DEFAULT ''"],
+      ['sender_address', "TEXT NOT NULL DEFAULT ''"],
+      ['recipients', "TEXT NOT NULL DEFAULT ''"],
+      ['sent_at', 'INTEGER'],
+      ['message_id', "TEXT NOT NULL DEFAULT ''"],
+      ['parent_ids_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ]
+    for (const [name, definition] of additions) {
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE mail_messages ADD COLUMN ${name} ${definition}`)
+    }
+  }
+
+  #migrateMailSourceKind() {
+    const row = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'").get()
+    if (!row?.sql || row.sql.includes("'mail'")) return
+    this.db.exec('PRAGMA foreign_keys = OFF')
+    try {
+      this.db.exec('BEGIN')
+      this.db.exec(`
+        CREATE TABLE sources_new (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK (kind IN ('default', 'folder', 'mail', 'web')),
+          name TEXT NOT NULL,
+          uri TEXT NOT NULL UNIQUE,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'idle',
+          last_error TEXT,
+          doc_count INTEGER NOT NULL DEFAULT 0,
+          chunk_count INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        )
+      `)
+      this.db.exec('INSERT INTO sources_new SELECT * FROM sources')
+      this.db.exec('DROP TABLE sources')
+      this.db.exec('ALTER TABLE sources_new RENAME TO sources')
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch {}
+      throw error
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON')
+    }
   }
 
   close() {
@@ -150,7 +225,7 @@ export class KnowledgeStore {
       SELECT s.*,
              (SELECT COUNT(*) FROM notes n JOIN documents d ON d.id = n.doc_id WHERE d.source_id = s.id) AS note_count
       FROM sources s
-      ORDER BY CASE s.kind WHEN 'default' THEN 0 WHEN 'folder' THEN 1 ELSE 2 END, s.created_at ASC
+      ORDER BY CASE s.kind WHEN 'default' THEN 0 WHEN 'folder' THEN 1 WHEN 'mail' THEN 2 ELSE 3 END, s.created_at ASC
     `).all().map(row => ({
       id: row.id,
       kind: row.kind,
@@ -162,6 +237,8 @@ export class KnowledgeStore {
       docCount: row.doc_count,
       chunkCount: row.chunk_count,
       noteCount: row.note_count,
+      preview: this.getMeta(`sourcePreview:${row.id}`, null),
+      browser: Boolean(this.getMeta(`sourceBrowser:${row.id}`, false)),
       updatedAt: row.updated_at,
       createdAt: row.created_at,
     }))
@@ -180,6 +257,8 @@ export class KnowledgeStore {
       lastError: row.last_error || null,
       docCount: row.doc_count,
       chunkCount: row.chunk_count,
+      preview: this.getMeta(`sourcePreview:${row.id}`, null),
+      browser: Boolean(this.getMeta(`sourceBrowser:${row.id}`, false)),
       updatedAt: row.updated_at,
       createdAt: row.created_at,
     }
@@ -221,10 +300,42 @@ export class KnowledgeStore {
     if (!src) throw new Error('资料来源不存在')
     if (src.kind === 'default') throw new Error('默认知识库目录不可删除，可选择停用或清空文件')
     this.db.prepare('DELETE FROM sources WHERE id = ?').run(id)
+    this.clearSourcePreview(id)
+    this.db.prepare('DELETE FROM meta WHERE key = ?').run(`sourceBrowser:${id}`)
   }
 
   setSourceStatus(id, status, lastError = null) {
     this.db.prepare('UPDATE sources SET status = ?, last_error = ? WHERE id = ?').run(status, lastError, id)
+  }
+
+  setSourcePreview(id, preview) {
+    this.setMeta(`sourcePreview:${id}`, preview || null)
+  }
+
+  clearSourcePreview(id) {
+    this.db.prepare('DELETE FROM meta WHERE key = ?').run(`sourcePreview:${id}`)
+  }
+
+  setSourceBrowser(id, enabled) {
+    this.setMeta(`sourceBrowser:${id}`, Boolean(enabled))
+  }
+
+  prepareMailBatch(sourceId, files) {
+    const now = Date.now()
+    const statement = this.db.prepare(`INSERT INTO mail_batches (source_id, rel_path, signature, status, error, updated_at)
+      VALUES (?, ?, ?, 'pending', NULL, ?) ON CONFLICT(source_id, rel_path) DO UPDATE SET signature=excluded.signature,
+      status=CASE WHEN mail_batches.signature=excluded.signature AND mail_batches.status='done' THEN 'done' ELSE 'pending' END,
+      error=NULL, updated_at=excluded.updated_at`)
+    this.transaction(() => { for (const file of files) statement.run(sourceId, file.relPath, `${file.sizeBytes}:${file.mtimeMs}`, now) })
+  }
+
+  markMailBatch(sourceId, relPath, status, error = null) {
+    this.db.prepare('UPDATE mail_batches SET status = ?, error = ?, updated_at = ? WHERE source_id = ? AND rel_path = ?')
+      .run(status, error, Date.now(), sourceId, relPath)
+  }
+
+  mailBatchSummary(sourceId) {
+    return this.db.prepare('SELECT status, COUNT(*) AS count FROM mail_batches WHERE source_id = ? GROUP BY status').all(sourceId)
   }
 
   refreshSourceStats(sourceId, lastError = null) {
@@ -237,6 +348,7 @@ export class KnowledgeStore {
       SET doc_count = ?, chunk_count = ?, status = ?, last_error = ?, updated_at = ?
       WHERE id = ?
     `).run(counts.docs, counts.chunks, lastError ? 'partial' : 'ready', lastError, Date.now(), sourceId)
+    this.clearSourcePreview(sourceId)
   }
 
   listSourceDocsMap(sourceId) {
@@ -244,7 +356,7 @@ export class KnowledgeStore {
     return new Map(rows.map(r => [r.rel_path, r]))
   }
 
-  upsertDocument(sourceId, { relPath, title, ext, sizeBytes, mtimeMs, sha256, chunks }) {
+  upsertDocument(sourceId, { relPath, title, ext, sizeBytes, mtimeMs, sha256, chunks, mail = null }) {
     return this.transaction(() => {
       const existing = this.db.prepare('SELECT id, sha256 FROM documents WHERE source_id = ? AND rel_path = ?').get(sourceId, relPath)
       const docId = existing ? existing.id : randomUUID().replace(/-/g, '').slice(0, 24)
@@ -276,6 +388,12 @@ export class KnowledgeStore {
       chunks.forEach((chunk, idx) => {
         insertChunk.run(docId, sourceId, idx, chunk.location, chunk.text, titleTokens, tokenizeForIndex(chunk.text))
       })
+      if (mail) {
+        this.db.prepare('INSERT OR REPLACE INTO mail_messages (doc_id, subject, sender, sender_address, recipients, sent_at, message_id, parent_ids_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(docId, mail.subject || '', mail.sender || '', mail.senderAddress || '', mail.recipients || '', mail.sentAt || null, mail.messageId || '', JSON.stringify(mail.parentIds || []))
+      } else {
+        this.db.prepare('DELETE FROM mail_messages WHERE doc_id = ?').run(docId)
+      }
       return docId
     })
   }
@@ -307,6 +425,7 @@ export class KnowledgeStore {
              n.model_id AS note_model, n.updated_at AS note_updated_at
       FROM documents d
       JOIN sources s ON s.id = d.source_id
+      LEFT JOIN mail_messages mm ON mm.doc_id = d.id
       LEFT JOIN notes n ON n.doc_id = d.id
       WHERE ${clauses.join(' AND ')}
       ORDER BY d.indexed_at DESC, d.title ASC
@@ -341,10 +460,14 @@ export class KnowledgeStore {
   getDocumentDetail(docId) {
     const row = this.db.prepare(`
       SELECT d.*, s.name AS source_name, s.uri AS source_uri, s.kind AS source_kind,
+             mm.subject AS mail_subject, mm.sender AS mail_sender, mm.sender_address AS mail_sender_address,
+             mm.recipients AS mail_recipients, mm.sent_at AS mail_sent_at, mm.message_id AS mail_message_id,
+             mm.parent_ids_json AS mail_parent_ids,
              n.summary AS note_summary, n.tags_json AS note_tags, n.facts_json AS note_facts,
              n.doc_sha256 AS note_sha256, n.model_id AS note_model, n.updated_at AS note_updated_at
       FROM documents d
       JOIN sources s ON s.id = d.source_id
+      LEFT JOIN mail_messages mm ON mm.doc_id = d.id
       LEFT JOIN notes n ON n.doc_id = d.id
       WHERE d.id = ?
     `).get(docId)
@@ -374,6 +497,15 @@ export class KnowledgeStore {
         stale: row.note_sha256 !== row.sha256,
         modelId: row.note_model,
         updatedAt: row.note_updated_at,
+      } : null,
+      mail: row.mail_message_id !== undefined && row.mail_message_id !== null ? {
+        subject: row.mail_subject,
+        sender: row.mail_sender,
+        senderAddress: row.mail_sender_address,
+        recipients: row.mail_recipients,
+        sentAt: row.mail_sent_at,
+        messageId: row.mail_message_id,
+        parentIds: JSON.parse(row.mail_parent_ids || '[]'),
       } : null,
     }
   }
@@ -446,7 +578,7 @@ export class KnowledgeStore {
     if (!ftsQuery) return []
     const rows = this.db.prepare(`
       SELECT c.id AS chunk_id, c.doc_id, c.source_id, c.chunk_index, c.location, c.text,
-             d.title, d.rel_path, d.ext, s.name AS source_name,
+             d.title, d.rel_path, d.ext, d.sha256, s.name AS source_name,
              bm25(chunks_fts, 3.0, 1.0) AS rank
       FROM chunks_fts
       JOIN chunks c ON c.id = chunks_fts.rowid
@@ -486,6 +618,7 @@ export class KnowledgeStore {
         title: item.row.title,
         relPath: item.row.rel_path,
         ext: item.row.ext,
+        sha256: item.row.sha256,
         location: item.row.location,
         text: item.row.text,
         score: Number(item.score.toFixed(3)),
@@ -502,7 +635,7 @@ export class KnowledgeStore {
     const placeholders = numeric.map(() => '?').join(',')
     const rows = this.db.prepare(`
       SELECT c.id AS chunk_id, c.doc_id, c.source_id, c.location, c.text,
-             d.title, d.rel_path, d.ext, s.name AS source_name
+             d.title, d.rel_path, d.ext, d.sha256, s.name AS source_name
       FROM chunks c
       JOIN documents d ON d.id = c.doc_id
       JOIN sources s ON s.id = c.source_id
@@ -517,9 +650,81 @@ export class KnowledgeStore {
       title: r.title,
       relPath: r.rel_path,
       ext: r.ext,
+      sha256: r.sha256,
       location: r.location,
       text: r.text,
     }]))
     return chunkIds.map(id => byId.get(String(id))).filter(Boolean)
+  }
+
+  listMailThreads({ query = '', sourceId = '', limit = 20 } = {}) {
+    const clauses = ['s.enabled = 1', 'mm.doc_id IS NOT NULL']
+    const args = []
+    if (sourceId) { clauses.push('d.source_id = ?'); args.push(sourceId) }
+    if (query.trim()) {
+      clauses.push('(mm.subject LIKE ? OR mm.sender LIKE ? OR mm.recipients LIKE ? OR EXISTS (SELECT 1 FROM chunks cx WHERE cx.doc_id = d.id AND cx.text LIKE ?))')
+      const like = `%${query.trim()}%`
+      args.push(like, like, like, like)
+    }
+    const rows = this.db.prepare(`
+      SELECT d.id AS doc_id, d.title, d.rel_path, d.source_id, s.name AS source_name,
+             mm.subject, mm.sender, mm.sender_address, mm.recipients, mm.sent_at,
+             mm.message_id, mm.parent_ids_json,
+             COALESCE(group_concat(c.text, '\n'), '') AS body
+      FROM mail_messages mm
+      JOIN documents d ON d.id = mm.doc_id
+      JOIN sources s ON s.id = d.source_id
+      LEFT JOIN chunks c ON c.doc_id = d.id
+      WHERE ${clauses.join(' AND ')}
+      GROUP BY d.id
+      ORDER BY COALESCE(mm.sent_at, 0) DESC
+      LIMIT ?
+    `).all(...args, Math.max(1, Math.min(Number(limit) || 20, 100)))
+    const threads = new Map()
+    for (const row of rows) {
+      const parents = JSON.parse(row.parent_ids_json || '[]')
+      const subject = String(row.subject || '').replace(/^(?:(?:re|fw|fwd)\s*:\s*)+/i, '').trim().toLowerCase()
+      const key = parents[0] || subject || row.message_id || row.doc_id
+      const thread = threads.get(key) || { id: key, subject: row.subject, sourceName: row.source_name, messages: [] }
+      thread.messages.push({
+        docId: row.doc_id, title: row.title, relPath: row.rel_path, sender: row.sender,
+        senderAddress: row.sender_address, recipients: row.recipients, sentAt: row.sent_at,
+        messageId: row.message_id, body: row.body,
+      })
+      threads.set(key, thread)
+    }
+    return [...threads.values()].slice(0, Math.max(1, Math.min(Number(limit) || 20, 100)))
+  }
+
+  findMailDecision({ query = '', sourceId = '' } = {}) {
+    const threads = this.listMailThreads({ query, sourceId, limit: 40 })
+    const patterns = /决定|决议|确认|批准|同意|通过|拒绝|不再|已定|approved|agreed|decided|rejected/i
+    const candidates = []
+    for (const thread of threads) {
+      for (const message of thread.messages) {
+        for (const sentence of String(message.body || '').split(/(?<=[。！？!?；;])|\r?\n/).map(item => item.trim()).filter(Boolean)) {
+          if (patterns.test(sentence) && !/是否|能否|请确认|有没有|为什么/.test(sentence)) {
+            candidates.push({ ...message, threadId: thread.id, sentence })
+          }
+        }
+      }
+    }
+    candidates.sort((a, b) => (b.sentAt || 0) - (a.sentAt || 0))
+    return candidates.slice(0, 10)
+  }
+
+  listDocumentTexts({ sourceId = '' } = {}) {
+    const args = []
+    const filter = sourceId ? 'WHERE d.source_id = ? AND s.enabled = 1' : 'WHERE s.enabled = 1'
+    if (sourceId) args.push(sourceId)
+    return this.db.prepare(`
+      SELECT d.id, d.title, d.source_id, s.name AS source_name, MAX(mm.sent_at) AS sent_at, GROUP_CONCAT(c.text, '\n') AS body
+      FROM documents d JOIN chunks c ON c.doc_id = d.id
+      JOIN sources s ON s.id = d.source_id
+      LEFT JOIN mail_messages mm ON mm.doc_id = d.id
+      ${filter}
+      GROUP BY d.id
+      ORDER BY d.title ASC
+    `).all(...args)
   }
 }

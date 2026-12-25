@@ -18,8 +18,8 @@ async function fixture(t) {
     "const path = require('node:path')",
     "const args = [path.basename(process.argv[1]), ...process.argv.slice(2)]",
     "if (process.env.UV_FAKE_BLOCK === 'yes') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000)",
-    "const { UV_CACHE_DIR: cache, UV_PYTHON_INSTALL_DIR: managed } = process.env",
-    "fs.appendFileSync(process.env.UV_FAKE_TRACE, JSON.stringify({ args, cache, managed }) + '\\n')",
+    "const { UV_CACHE_DIR: cache, UV_PYTHON_INSTALL_DIR: managed, UV_PYTHON_INSTALL_MIRROR: mirror } = process.env",
+    "fs.appendFileSync(process.env.UV_FAKE_TRACE, JSON.stringify({ args, cache, managed, mirror }) + '\\n')",
     "if (args[0] === 'venv') {",
     "  const exe = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'",
     "  const file = path.join(args[1], exe)",
@@ -32,7 +32,11 @@ async function fixture(t) {
   const trace = path.join(root, 'trace.jsonl')
   const options = {
     root: path.join(root, 'privacy-dependencies'), requirements, uv: process.execPath,
-    uvEnv: { NODE_OPTIONS: '--require=' + JSON.stringify(preload), UV_FAKE_TRACE: trace },
+    uvEnv: {
+      NODE_OPTIONS: '--require=' + JSON.stringify(preload),
+      UV_FAKE_TRACE: trace,
+      UV_PYTHON_INSTALL_MIRROR: 'https://pypi.tuna.tsinghua.edu.cn/simple/',
+    },
   }
   return { root, requirements, trace, options }
 }
@@ -55,6 +59,7 @@ test('shares managed interpreter and cache while retaining a distinct venv and l
   for (const call of calls) {
     assert.equal(call.managed, path.join(shared, 'uv-python'))
     assert.equal(call.cache, path.join(shared, 'uv-cache'))
+    assert.equal(call.mirror, 'https://github.com/astral-sh/python-build-standalone/releases/download')
   }
   assert.equal(calls[0].args[1], path.join(options.root, 'python'))
   assert.ok(calls[1].args.includes('--require-hashes'))

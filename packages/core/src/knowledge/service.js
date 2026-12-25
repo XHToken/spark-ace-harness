@@ -7,17 +7,26 @@ import { deliverableProblem } from '../policy/delivery-check.js'
 import {
   ALL_SUPPORTED_EXTS,
   BINARY_EXTS,
+  COREMAIL_EXTS,
+  MAIL_ARCHIVE_EXTS,
+  MAIL_EXTS,
   HTML_EXTS,
   canonicalRoot,
   chunkSections,
+  extractEmlDocument,
   extractHtmlMarkdown,
   fetchPublicWebDocument,
+  validatePublicWebUrl,
   runPythonHelper,
+  resolvesToEnterpriseWebIp,
   scanLocalFolder,
   sha256File,
 } from './ingest.js'
 import { KnowledgeStore } from './store.js'
 import { KnowledgeSynthesizer } from './synthesizer.js'
+import { discoverMailFolders, listMailChildren } from './mail.js'
+import { dailyStatistics, parseDailyReport } from './daily.js'
+import { BrowserLibrary } from './browser.js'
 
 const SAMPLE_DOCS = [
   {
@@ -59,19 +68,30 @@ function safeFileName(name) {
   return base || `note-${Date.now()}.md`
 }
 
+function continueKnowledgeQuestion(text, previous) {
+  const clean = String(text || '').trim()
+  if (!previous || clean.length > 80) return clean
+  if (!/(?:呢|那|再|趋势|累计|昨天|前天|今天|UV|新增|活跃|多少|如何|怎么样)/i.test(clean)) return clean
+  const base = String(previous).replace(/[?？。!！].*$/g, '').trim()
+  return `${base}。追问：${clean}`.slice(0, 500)
+}
+
 export class KnowledgeService {
   constructor(engine) {
     this.engine = engine
     this.dataDir = path.join(engine.dataDir, 'knowledge')
     this.defaultDocsDir = path.join(os.homedir(), 'SparkACEHarness', 'knowledge-docs')
     this.store = null
+    this.browser = new BrowserLibrary(engine.dataDir)
     this.synthesizer = new KnowledgeSynthesizer(engine)
-    this.buildState = { running: false, sourceId: null, sourceName: '', processed: 0, total: 0, errors: [] }
+    this.buildState = { running: false, sourceId: null, sourceName: '', processed: 0, total: 0, batchIndex: 0, batchTotal: 0, errors: [] }
     this.buildListeners = new Set()
     this.buildTail = Promise.resolve()
     this.refreshTimer = null
     this.activeChatIds = new Set()
     this.exports = new Map()
+    this.distillTasks = new Map()
+    this.mailDiscoveryCache = { at: 0, result: null }
   }
 
   async initialize() {
@@ -85,7 +105,19 @@ export class KnowledgeService {
     if (!existingDefault) {
       this.store.createSource({ kind: 'default', name: '我的知识目录', uri: this.defaultDocsDir })
     }
+    await this.#restorePendingPreviews()
     this.#applyRefreshSchedule()
+  }
+
+  async #restorePendingPreviews() {
+    for (const source of this.store.listSources().filter(item => item.status === 'pending' && !item.preview && item.kind !== 'web')) {
+      try {
+        const files = await scanLocalFolder(await canonicalRoot(source.uri), { kind: source.kind })
+        this.store.setSourcePreview(source.id, { fileCount: files.length, files: files.slice(0, 20).map(file => file.relPath) })
+      } catch {
+        // The source remains pending and will surface its error when the user builds it.
+      }
+    }
   }
 
   async close() {
@@ -95,6 +127,7 @@ export class KnowledgeService {
     }
     await this.buildTail.catch(() => {})
     await this.synthesizer.close()
+    await this.browser.close()
     this.store?.close()
     this.store = null
   }
@@ -154,7 +187,7 @@ export class KnowledgeService {
 
   saveRefreshPlan(patch) {
     const current = this.getRefreshPlan()
-    const enabled = Boolean(patch?.enabled)
+    const enabled = patch?.enabled === undefined ? Boolean(current.enabled) : Boolean(patch.enabled)
     const intervalMinutes = Number(patch?.intervalMinutes ?? current.intervalMinutes)
     if (!Number.isSafeInteger(intervalMinutes) || intervalMinutes < 5 || intervalMinutes > 1440) {
       throw new Error('刷新间隔需在 5 到 1440 分钟之间')
@@ -201,6 +234,88 @@ export class KnowledgeService {
     return this.syncSource(source.id)
   }
 
+  async prepareFolder(folderPath, name = '') {
+    const resolved = await canonicalRoot(folderPath)
+    const label = String(name || '').trim() || path.basename(resolved)
+    const preview = await scanLocalFolder(resolved, { kind: 'folder' })
+    const source = this.store.createSource({ kind: 'folder', name: label, uri: resolved })
+    this.store.setSourceStatus(source.id, 'pending', null)
+    const summary = { fileCount: preview.length, files: preview.slice(0, 20).map(file => file.relPath) }
+    this.store.setSourcePreview(source.id, summary)
+    return { ...this.store.getSource(source.id), preview: summary }
+  }
+
+  async addMailFolder(folderPath, name = '') {
+    const resolved = await canonicalRoot(folderPath)
+    const label = String(name || '').trim() || path.basename(resolved)
+    const source = this.store.createSource({ kind: 'mail', name: label, uri: resolved })
+    return this.syncSource(source.id)
+  }
+
+  async prepareMailFolder(folderPath, name = '') {
+    const resolved = await canonicalRoot(folderPath)
+    const label = String(name || '').trim() || path.basename(resolved)
+    const preview = await scanLocalFolder(resolved, { kind: 'mail' })
+    const source = this.store.createSource({ kind: 'mail', name: label, uri: resolved })
+    this.store.setSourceStatus(source.id, 'pending', null)
+    const summary = { fileCount: preview.length, files: preview.slice(0, 20).map(file => file.relPath) }
+    this.store.setSourcePreview(source.id, summary)
+    return { ...this.store.getSource(source.id), preview: summary }
+  }
+
+  async discoverMailFolders() {
+    if (this.mailDiscoveryCache.result && Date.now() - this.mailDiscoveryCache.at < 60_000) return this.mailDiscoveryCache.result
+    const physical = await discoverMailFolders()
+    const py = this.engine.python?.pythonExecutable
+    if (!py || this.engine.pythonStatus?.state !== 'ready') {
+      this.mailDiscoveryCache = { at: Date.now(), result: physical }
+      return physical
+    }
+    const bases = [...new Set(physical.filter(item => item.client === 'Coremail').map(item => path.dirname(item.path)))]
+    if (!bases.length) {
+      this.mailDiscoveryCache = { at: Date.now(), result: physical }
+      return physical
+    }
+    try {
+      const result = await runPythonHelper(py, 'coremail_catalog', { data: this.dataDir, bases })
+      const logical = []
+      for (const catalog of result.catalogs || []) {
+        const nodesById = new Map((catalog.nodes || []).map(node => [node.fid, node]))
+        const scopeFor = node => `coremail:${Buffer.from(JSON.stringify({ account: catalog.account, roots: catalog.roots, fid: node.fid, recursive: true })).toString('base64url')}`
+        const candidateFor = node => ({
+          path: scopeFor(node), name: node.name, client: 'Coremail', count: node.count,
+          supported: true, logical: true, recursive: true,
+          children: (node.children || []).map(childId => {
+            const child = nodesById.get(childId)
+            return child ? candidateFor(child) : null
+          }).filter(Boolean),
+        })
+        for (const node of catalog.nodes || []) {
+          if (node.parent != null || !node.count) continue
+          logical.push(candidateFor(node))
+        }
+      }
+      const resultList = logical.length ? logical : physical
+      this.mailDiscoveryCache = { at: Date.now(), result: resultList }
+      return resultList
+    } catch {
+      this.mailDiscoveryCache = { at: Date.now(), result: physical }
+      return physical
+    }
+  }
+
+  async prepareMailLogical(pathValue, name = '') {
+    if (!String(pathValue).startsWith('coremail:')) throw new Error('Coremail 逻辑目录无效')
+    const source = this.store.createSource({ kind: 'mail', name: String(name || '').trim() || 'Coremail 邮件', uri: pathValue })
+    this.store.setSourceStatus(source.id, 'pending', null)
+    this.store.setSourcePreview(source.id, { fileCount: 0, files: [], logical: true })
+    return this.store.getSource(source.id)
+  }
+
+  async mailChildren(folderPath) {
+    return listMailChildren(folderPath)
+  }
+
   async addWebSource(url, name = '') {
     const fetched = await fetchPublicWebDocument(url)
     const label = String(name || '').trim() || fetched.title
@@ -217,6 +332,26 @@ export class KnowledgeService {
     })
     this.store.refreshSourceStats(source.id, null)
     this.synthesizer.invalidatePreviews()
+    return this.store.getSource(source.id)
+  }
+
+  async prepareWebSource(url, name = '', browser = false) {
+    const validated = browser ? new URL(String(url).trim()) : validatePublicWebUrl(url)
+    if (browser && !['http:', 'https:'].includes(validated.protocol)) throw new Error('浏览器网页只支持 HTTP(S) 地址')
+    const label = String(name || '').trim() || validated.hostname + validated.pathname
+    const source = this.store.createSource({ kind: 'web', name: label, uri: validated.href })
+    this.store.setSourceStatus(source.id, 'pending', null)
+    this.store.setSourceBrowser(source.id, browser)
+    const summary = { url: validated.href, fileCount: 0, files: [] }
+    this.store.setSourcePreview(source.id, summary)
+    return { ...this.store.getSource(source.id), preview: summary }
+  }
+
+  async browserLoginSource(sourceId) {
+    const source = this.store.getSource(sourceId)
+    if (!source || source.kind !== 'web') throw new Error('网页来源不存在')
+    await this.browser.login(source.uri)
+    this.store.setSourceBrowser(source.id, true)
     return this.store.getSource(source.id)
   }
 
@@ -287,6 +422,22 @@ export class KnowledgeService {
     return task
   }
 
+  async buildAll() {
+    const sources = this.store.listSources().filter(source => source.enabled)
+    const results = []
+    this.#emitBuild({ running: true, batchIndex: 0, batchTotal: sources.length, processed: 0, total: 0, errors: [] })
+    for (const [index, source] of sources.entries()) {
+      this.#emitBuild({ batchIndex: index + 1, batchTotal: sources.length, sourceId: source.id, sourceName: source.name })
+      try {
+        results.push(await this.syncSource(source.id))
+      } catch (error) {
+        results.push({ ...source, status: 'error', lastError: error.message })
+      }
+    }
+    this.#emitBuild({ running: false, batchIndex: sources.length, batchTotal: sources.length })
+    return results
+  }
+
   async #syncSourceNow(sourceId) {
     const source = this.store.getSource(sourceId)
     if (!source) throw new Error('资料来源不存在')
@@ -295,8 +446,32 @@ export class KnowledgeService {
 
     const errors = []
     try {
+      if (source.kind === 'mail' && source.uri.startsWith('coremail:')) {
+        const pythonExe = await this.#ensurePythonReady()
+        const scope = JSON.parse(Buffer.from(source.uri.slice('coremail:'.length), 'base64url').toString('utf8'))
+        const result = await runPythonHelper(pythonExe, 'coremail_extract', { data: this.dataDir, scope })
+        let processed = 0
+        for (const item of result.results || []) {
+          try {
+            if (!item.ok) throw new Error(item.error || '邮件解析失败')
+            const file = await fs.stat(item.path)
+            const raw = await fs.readFile(item.path)
+            const sha256 = createHash('sha256').update(raw).digest('hex')
+            const chunks = chunkSections(item.sections || [])
+            if (!chunks.length) throw new Error('邮件正文为空')
+            this.store.upsertDocument(sourceId, { relPath: item.title, title: path.basename(item.title), ext: '.eml', sizeBytes: file.size, mtimeMs: file.mtimeMs, sha256, chunks })
+          } catch (error) { errors.push(`${item.title || item.path}: ${error.message}`) }
+          processed += 1
+          this.#emitBuild({ processed, total: result.results?.length || 0, errors: [...errors] })
+        }
+        this.store.refreshSourceStats(sourceId, errors.length ? `${errors.length} 封邮件未能解析` : null)
+        this.#emitBuild({ running: false, processed, total: result.results?.length || 0, errors })
+        return this.store.getSource(sourceId)
+      }
       if (source.kind === 'web') {
-        const fetched = await fetchPublicWebDocument(source.uri)
+        const enterprise = source.browser || await resolvesToEnterpriseWebIp(source.uri).catch(() => false)
+        if (enterprise && !source.browser) this.store.setSourceBrowser(source.id, true)
+        const fetched = enterprise ? await this.browser.read(source.uri) : await fetchPublicWebDocument(source.uri)
         const chunks = chunkSections([{ location: '正文', text: fetched.markdown }])
         this.store.upsertDocument(sourceId, {
           relPath: 'page.md',
@@ -314,7 +489,8 @@ export class KnowledgeService {
       }
 
       const rootDir = await canonicalRoot(source.uri)
-      const scanned = await scanLocalFolder(rootDir)
+      const scanned = await scanLocalFolder(rootDir, { kind: source.kind })
+      if (source.kind === 'mail') this.store.prepareMailBatch(sourceId, scanned)
       const existingMap = this.store.listSourceDocsMap(sourceId)
       const seenPaths = new Set(scanned.map(f => f.relPath))
 
@@ -339,7 +515,7 @@ export class KnowledgeService {
 
       const binaryBatch = []
       for (const file of toIndex) {
-        if (BINARY_EXTS.has(file.ext)) {
+        if (BINARY_EXTS.has(file.ext) || COREMAIL_EXTS.has(file.ext) || MAIL_ARCHIVE_EXTS.has(file.ext)) {
           binaryBatch.push(file)
           continue
         }
@@ -353,7 +529,22 @@ export class KnowledgeService {
           }
           const rawText = buf.toString('utf8').replace(/^\uFEFF/, '')
           let sections
-          if (HTML_EXTS.has(file.ext)) {
+          let mail
+          if (MAIL_EXTS.has(file.ext)) {
+            const extracted = extractEmlDocument(buf)
+            sections = extracted.sections
+            mail = extracted.metadata
+            // Reuse the managed extractor when it is already ready so Office/PDF
+            // attachments inside an EML message become searchable. Plain mail
+            // body indexing keeps the Node fallback and never blocks on Python.
+            if (this.engine.pythonStatus?.state === 'ready' && this.engine.python?.pythonExecutable) {
+              try {
+                const extractedByPython = await runPythonHelper(this.engine.python.pythonExecutable, 'extract', { files: [{ path: file.fullPath }] })
+                const item = extractedByPython.results?.[0]
+                if (item?.ok && item.sections?.length) sections = item.sections
+              } catch {}
+            }
+          } else if (HTML_EXTS.has(file.ext)) {
             const parsed = await extractHtmlMarkdown(rawText)
             sections = [{ location: '正文', text: parsed.content }]
           } else {
@@ -362,6 +553,7 @@ export class KnowledgeService {
           const chunks = chunkSections(sections)
           if (!chunks.length) {
             errors.push(`${file.relPath}: 未提取到有效文本`)
+            if (source.kind === 'mail') this.store.markMailBatch(sourceId, file.relPath, 'failed', '未提取到有效文本')
           } else {
             this.store.upsertDocument(sourceId, {
               relPath: file.relPath,
@@ -371,10 +563,13 @@ export class KnowledgeService {
               mtimeMs: file.mtimeMs,
               sha256,
               chunks,
+              mail,
             })
+            if (source.kind === 'mail') this.store.markMailBatch(sourceId, file.relPath, 'done')
           }
         } catch (err) {
           errors.push(`${file.relPath}: ${err.message}`)
+          if (source.kind === 'mail') this.store.markMailBatch(sourceId, file.relPath, 'failed', err.message)
         }
         processed += 1
         this.#emitBuild({ processed, errors: [...errors] })
@@ -394,6 +589,7 @@ export class KnowledgeService {
               const item = resultByPath.get(file.fullPath)
               if (!item || !item.ok) {
                 errors.push(`${file.relPath}: ${item?.error || '解析失败'}`)
+                if (source.kind === 'mail') this.store.markMailBatch(sourceId, file.relPath, 'failed', item?.error || '解析失败')
               } else {
                 const { sha256 } = await sha256File(file.fullPath)
                 const chunks = chunkSections(item.sections || [])
@@ -409,10 +605,12 @@ export class KnowledgeService {
                     sha256,
                     chunks,
                   })
+                  if (source.kind === 'mail') this.store.markMailBatch(sourceId, file.relPath, 'done')
                 }
               }
             } catch (err) {
               errors.push(`${file.relPath}: ${err.message}`)
+              if (source.kind === 'mail') this.store.markMailBatch(sourceId, file.relPath, 'failed', err.message)
             }
             processed += 1
             this.#emitBuild({ processed, errors: [...errors] })
@@ -449,6 +647,37 @@ export class KnowledgeService {
     return this.getDocumentDetail(docId)
   }
 
+  startDistillTask(docId) {
+    const id = randomUUID()
+    const task = { id, docId, state: 'running', error: null, startedAt: Date.now(), finishedAt: 0 }
+    this.distillTasks.set(id, task)
+    void this.distillDocumentNote(docId).then(() => {
+      task.state = 'completed'
+      task.finishedAt = Date.now()
+    }).catch(error => {
+      task.state = 'failed'
+      task.error = error.message
+      task.finishedAt = Date.now()
+    })
+    return task
+  }
+
+  distillTaskStatus(id) {
+    const task = this.distillTasks.get(id)
+    if (!task) throw new Error('总结任务不存在或已过期')
+    return { ...task }
+  }
+
+  stopDistillTask(id) {
+    const task = this.distillTasks.get(id)
+    if (!task) throw new Error('总结任务不存在或已过期')
+    if (task.state === 'running') {
+      task.state = 'stopped'
+      task.finishedAt = Date.now()
+    }
+    return { ...task }
+  }
+
   deleteDocumentNote(docId) {
     this.store.deleteNote(docId)
     return { ok: true }
@@ -461,13 +690,13 @@ export class KnowledgeService {
   async createOrRefreshTopic({ id = null, name, docIds }) {
     const cleanName = String(name || '').trim().slice(0, 80)
     if (!cleanName) throw new Error('请填写主题名称')
-    if (!Array.isArray(docIds) || docIds.length < 2 || docIds.length > 30) {
-      throw new Error('请选择 2 至 30 篇已沉淀笔记的文档')
+    if (!Array.isArray(docIds) || docIds.length < 2 || docIds.length > 50) {
+      throw new Error('请选择 2 至 50 篇已沉淀笔记的文档')
     }
     const docs = docIds.map(docId => this.getDocumentDetail(docId))
-    const missing = docs.filter(d => !d.note)
+    const missing = docs.filter(d => !d.note || d.note.stale)
     if (missing.length) {
-      throw new Error(`请先完成文档提炼：${missing.map(d => d.title).slice(0, 3).join('、')}`)
+      throw new Error(`请先完成或更新文档提炼：${missing.map(d => d.title).slice(0, 3).join('、')}`)
     }
     const synthesized = await this.synthesizer.synthesizeTopic(cleanName, docs)
     const topicId = this.store.saveTopic({
@@ -492,10 +721,62 @@ export class KnowledgeService {
     return { query: text, hits: this.store.searchChunks({ query: text, sourceId, limit }) }
   }
 
+  mailThreads(params = {}) {
+    return this.store.listMailThreads(params)
+  }
+
+  mailDecision(params = {}) {
+    return this.store.findMailDecision(params)
+  }
+
+  mailEvidence(docId) {
+    return this.getDocumentDetail(docId)
+  }
+
+  mailBatchStatus(sourceId) {
+    return this.store.mailBatchSummary(sourceId)
+  }
+
+  statistics({ query = '', sourceId = '' } = {}) {
+    const rows = this.store.listDocumentTexts({ sourceId }).map(row => {
+      const parsed = parseDailyReport(row.title, row.body)
+      return parsed ? { ...parsed, docId: row.id, sourceId: row.source_id, sourceName: row.source_name, sentAt: row.sent_at || null, body: row.body } : null
+    }).filter(Boolean)
+    return dailyStatistics(rows, query)
+  }
+
+  #isDailyQuestion(query) {
+    return /日报|新增|UV|活跃|累计|PV|趋势|(?:最近|近|过去)\s*[0-9０-９]+\s*(?:天|日)/i.test(String(query || ''))
+  }
+
+  #dailyAnswer(result) {
+    const rows = result.rows || []
+    const metrics = result.metrics || []
+    const labels = { new: '新增', uv: 'UV', active: '活跃', total: '累计', pv: 'PV' }
+    const first = rows[0], last = rows.at(-1)
+    const summary = result.summary.map(item => `${labels[item.metric] || item.metric}有效 ${item.count} 天${item.sum !== undefined ? `，合计 ${item.sum}` : ''}${item.last !== undefined ? `，末值 ${item.last}` : ''}`).join('；')
+    const note = [`覆盖 ${rows.length} 天`, first && last ? `${first.day} 至 ${last.day}` : '无日期范围', result.missingDays ? `缺报 ${result.missingDays} 天` : '无缺报', result.conflicts ? `冲突 ${result.conflicts} 天` : '无指标冲突'].join('，')
+    return `日报统计（本地规则）\n${note}\n${summary}\n\n逐日明细已生成，可点击上方 Excel 导出。`
+  }
+
   /** Direct Q&A (used in KnowledgePage or chat composer). Returns answer or custom-model preview token. */
   async ask({ query, sourceId = '', limit = 8, history = [] }) {
     const text = String(query || '').trim()
     if (!text || text.length > 500) throw new Error('请输入 1 至 500 字的问题')
+    if (this.#isDailyQuestion(text)) {
+      const statistics = this.statistics({ query: text, sourceId })
+      if (statistics.rows.length) {
+        const hits = statistics.rows.map((row, index) => ({
+          ref: String(index + 1), docId: row.docId, sourceId: row.sourceId, sourceName: row.sourceName,
+          title: row.title, relPath: row.title, ext: '.txt', location: '日报正文',
+          text: row.body.slice(0, 1200), score: 1,
+        }))
+        const answer = this.#dailyAnswer(statistics)
+        const exportToken = this.#registerExportPayload({ question: text, answer, hits, dailyRows: statistics.rows, dailyMetrics: statistics.metrics })
+        return { query: text, answer, cited: true, hits, modelId: 'local-rules', exportToken, daily: true }
+      }
+      return { query: text, answer: '日报统计（本地规则）\n未找到目标日期的可解析日报数据，当前日期可能缺报，或该来源尚未完成更新。', cited: false, hits: [], modelId: 'local-rules', exportToken: null, daily: true }
+    }
     const hits = this.store.searchChunks({ query: text, sourceId, limit })
     if (!hits.length) {
       return {
@@ -546,6 +827,8 @@ export class KnowledgeService {
         question: cached.question,
         answer: cached.answer,
         citations: cached.hits,
+        dailyRows: cached.dailyRows || null,
+        dailyMetrics: cached.dailyMetrics || null,
       }
     }
     if (!payload.answer) throw new Error('没有可导出的回答内容')
@@ -584,7 +867,8 @@ export class KnowledgeService {
       const history = await this.chatHistory(conversationId)
 
       let outcome
-      let effectiveQuery = String(text || '').trim()
+      const previousQuestion = history.at(-1)?.query || ''
+      let effectiveQuery = continueKnowledgeQuestion(text, previousQuestion)
       if (token) {
         outcome = await this.confirmCustomAsk({ token, selectedRefs, redact, redactFn })
         effectiveQuery = effectiveQuery || outcome.query || ''
@@ -597,6 +881,7 @@ export class KnowledgeService {
       const sourceName = sourceId ? (this.store.getSource(sourceId)?.name || '') : ''
       const turn = {
         id: randomUUID(),
+        conversationId,
         after: conversation.messages.length,
         query: effectiveQuery,
         sourceId,
@@ -609,6 +894,7 @@ export class KnowledgeService {
         hits: (outcome.hits || []).map(h => ({
           ref: h.ref,
           docId: h.docId,
+          sha256: h.sha256 || '',
           sourceName: h.sourceName,
           title: h.title,
           ext: h.ext,
@@ -626,5 +912,15 @@ export class KnowledgeService {
     } finally {
       this.activeChatIds.delete(conversationId)
     }
+  }
+
+  async chatEvidence(conversationId, turnId) {
+    const turn = (await this.chatHistory(conversationId)).find(item => item.id === turnId)
+    if (!turn?.hits?.length) throw new Error('没有可核对的知识库引用')
+    return turn.hits.map(hit => {
+      const detail = this.getDocumentDetail(hit.docId)
+      if (hit.sha256 && detail.sha256 !== hit.sha256) throw new Error('原文已更新，请重新检索后再核对')
+      return detail
+    })
   }
 }

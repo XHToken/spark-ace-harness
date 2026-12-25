@@ -12,11 +12,15 @@ import { Defuddle } from 'defuddle/node'
 
 export const TEXT_EXTS = new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml', '.sql', '.log'])
 export const HTML_EXTS = new Set(['.html', '.htm'])
-export const BINARY_EXTS = new Set(['.pdf', '.docx', '.xlsx', '.pptx', '.eml'])
-export const ALL_SUPPORTED_EXTS = new Set([...TEXT_EXTS, ...HTML_EXTS, ...BINARY_EXTS])
+export const MAIL_EXTS = new Set(['.eml', '.mbox', '.emlx'])
+export const MAIL_ARCHIVE_EXTS = new Set(['.mbox', '.emlx'])
+export const COREMAIL_EXTS = new Set(['.data'])
+export const BINARY_EXTS = new Set(['.pdf', '.docx', '.xlsx', '.pptx'])
+export const ALL_SUPPORTED_EXTS = new Set([...TEXT_EXTS, ...HTML_EXTS, ...BINARY_EXTS, ...MAIL_EXTS])
 
 const SKIP_DIRS = new Set(['node_modules', '__pycache__', '.git', '.venv', 'venv', 'dist', 'build', '.next', '.cache'])
 const MAX_FILES_PER_SOURCE = 2000
+const MAX_MAIL_FILES_PER_SOURCE = 20_000
 const MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024
 const MAX_BINARY_FILE_BYTES = 24 * 1024 * 1024
 const CHUNK_SIZE = 900
@@ -36,6 +40,17 @@ export function isPublicIp(address) {
   if (isIPv4(address)) return !PRIVATE_NETS.check(address, 'ipv4')
   if (isIPv6(address)) return false
   return false
+}
+
+/** Enterprise web sources may resolve into the explicitly allowed 10/8 network. */
+export function isAllowedWebIp(address) {
+  return isPublicIp(address) || (isIPv4(address) && PRIVATE_NETS.check(address, 'ipv4') && /^10\./.test(address))
+}
+
+export async function resolvesToEnterpriseWebIp(rawUrl) {
+  const url = new URL(rawUrl)
+  const addresses = await lookup(url.hostname, { all: true, family: 4 })
+  return addresses.some(item => isIPv4(item.address) && /^10\./.test(item.address))
 }
 
 /**
@@ -94,12 +109,13 @@ export async function extractHtmlMarkdown(html, url = 'https://local.invalid/doc
  * Safely scans a canonicalized local directory for supported files.
  * Rejects nested symlinks, junctions, and hard-linked files so scans never escape the root.
  */
-export async function scanLocalFolder(rootDir) {
+export async function scanLocalFolder(rootDir, { kind = 'folder' } = {}) {
   const files = []
   const stack = [rootDir]
   const visitedDirs = new Set()
+  const maxFiles = kind === 'mail' ? MAX_MAIL_FILES_PER_SOURCE : MAX_FILES_PER_SOURCE
 
-  while (stack.length && files.length < MAX_FILES_PER_SOURCE) {
+  while (stack.length && files.length < maxFiles) {
     const current = stack.pop()
     const real = await fs.realpath(current).catch(() => null)
     if (!real || (real !== rootDir && !real.startsWith(rootDir + path.sep)) || visitedDirs.has(real)) continue
@@ -129,8 +145,8 @@ export async function scanLocalFolder(rootDir) {
       } else if (lstat.isFile()) {
         if (lstat.nlink > 1) continue
         const ext = path.extname(entry.name).toLowerCase()
-        if (!ALL_SUPPORTED_EXTS.has(ext)) continue
-        const maxSize = BINARY_EXTS.has(ext) ? MAX_BINARY_FILE_BYTES : MAX_TEXT_FILE_BYTES
+        if (kind === 'mail' ? (!MAIL_EXTS.has(ext) && !COREMAIL_EXTS.has(ext)) : !ALL_SUPPORTED_EXTS.has(ext)) continue
+        const maxSize = BINARY_EXTS.has(ext) || MAIL_EXTS.has(ext) || COREMAIL_EXTS.has(ext) ? MAX_BINARY_FILE_BYTES : MAX_TEXT_FILE_BYTES
         if (lstat.size === 0 || lstat.size > maxSize) continue
         const relPath = path.relative(rootDir, fullPath).split(path.sep).join('/')
         files.push({
@@ -141,11 +157,127 @@ export async function scanLocalFolder(rootDir) {
           sizeBytes: lstat.size,
           mtimeMs: Math.floor(lstat.mtimeMs),
         })
-        if (files.length >= MAX_FILES_PER_SOURCE) break
+        if (files.length >= maxFiles) break
       }
     }
   }
   return files
+}
+
+function decodeMimeWord(value) {
+  return String(value || '').replace(/=\?([^?\s]+)\?([bqBQ])\?([^?]*)\?=/g, (_match, charset, encoding, payload) => {
+    try {
+      const bytes = encoding.toLowerCase() === 'b'
+        ? Buffer.from(payload, 'base64')
+        : Buffer.from(payload.replace(/_/g, ' ').replace(/=([0-9a-f]{2})/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16))), 'binary')
+      return new TextDecoder(charset, { fatal: false }).decode(bytes)
+    } catch {
+      return payload
+    }
+  })
+}
+
+function decodeTransferBody(value, encoding) {
+  const mode = String(encoding || '').toLowerCase().trim()
+  if (mode === 'base64') return Buffer.from(String(value).replace(/\s+/g, ''), 'base64')
+  if (mode === 'quoted-printable') {
+    const text = String(value).replace(/=\r?\n/g, '').replace(/=([0-9a-f]{2})/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+    return Buffer.from(text, 'binary')
+  }
+  return Buffer.from(String(value), 'latin1')
+}
+
+function parseMailHeaders(raw) {
+  const headers = new Map()
+  const unfolded = String(raw || '').replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)
+  for (const line of unfolded) {
+    const match = /^([^:]+):\s*(.*)$/.exec(line)
+    if (match) headers.set(match[1].toLowerCase(), decodeMimeWord(match[2].trim()))
+  }
+  return headers
+}
+
+function splitMailMessage(raw) {
+  const source = Buffer.isBuffer(raw) ? raw.toString('latin1') : String(raw || '')
+  const separator = source.match(/\r?\n\r?\n/)
+  if (!separator) return { headers: parseMailHeaders(source), body: '' }
+  const offset = separator.index + separator[0].length
+  return { headers: parseMailHeaders(source.slice(0, separator.index)), body: source.slice(offset) }
+}
+
+function mailAddresses(value) {
+  return String(value || '').split(',').map(item => item.trim()).filter(Boolean).join(', ')
+}
+
+function mailIdentifiers(value) {
+  return [...String(value || '').matchAll(/<[^<>\s]{1,500}>/g)].map(match => match[0])
+}
+
+function collectMailText(raw, out = []) {
+  const { headers, body } = splitMailMessage(raw)
+  const type = String(headers.get('content-type') || 'text/plain').toLowerCase()
+  const transfer = headers.get('content-transfer-encoding') || ''
+  const boundary = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(type)
+  if (boundary) {
+    const marker = `--${boundary[1] || boundary[2]}`
+    for (const part of body.split(marker).slice(1)) {
+      if (part.startsWith('--')) break
+      collectMailText(part.replace(/^\r?\n/, ''), out)
+    }
+    return out
+  }
+  const disposition = String(headers.get('content-disposition') || '').toLowerCase()
+  const bytes = decodeTransferBody(body, transfer)
+  if (disposition.includes('attachment')) {
+    const fileName = decodeMimeWord(/filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(headers.get('content-disposition') || '')?.[1]
+      || /filename\s*=\s*([^;\s]+)/i.exec(headers.get('content-disposition') || '')?.[1] || '')
+    const ext = path.extname(fileName).toLowerCase()
+    if (['.txt', '.md', '.markdown', '.csv', '.tsv', '.log'].includes(ext)) {
+      out.push(`附件 ${fileName || '文本'}\n${new TextDecoder('utf-8', { fatal: false }).decode(bytes)}`)
+    }
+    return out
+  }
+  const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(type)?.[1] || 'utf-8'
+  let text
+  try {
+    text = new TextDecoder(charset, { fatal: false }).decode(bytes)
+  } catch {
+    text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  }
+  if (type.includes('text/html')) text = text.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ')
+  if (text.trim()) out.push(text)
+  return out
+}
+
+/** Extracts an EML message and stable metadata without the managed Python runtime. */
+export function extractEmlDocument(raw) {
+  const { headers } = splitMailMessage(raw)
+  const lines = []
+  for (const [key, label] of [['subject', '主题'], ['from', '发件人'], ['to', '收件人'], ['cc', '抄送'], ['date', '日期']]) {
+    const value = headers.get(key)
+    if (value) lines.push(`${label}：${value}`)
+  }
+  const body = collectMailText(raw).join('\n\n').replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').trim()
+  if (body) lines.push('', body)
+  const date = Date.parse(headers.get('date') || '')
+  const parents = [...mailIdentifiers(headers.get('references')), ...mailIdentifiers(headers.get('in-reply-to'))]
+  return {
+    sections: lines.length ? [{ location: '邮件正文', text: lines.join('\n') }] : [],
+    metadata: {
+      subject: headers.get('subject') || '',
+      sender: headers.get('from') || '',
+      senderAddress: (mailIdentifiers(headers.get('from'))[0] || headers.get('from') || '').replace(/^<|>$/g, '').toLowerCase(),
+      recipients: mailAddresses([headers.get('to'), headers.get('cc')].filter(Boolean).join(', ')),
+      sentAt: Number.isFinite(date) ? date : null,
+      messageId: mailIdentifiers(headers.get('message-id'))[0] || '',
+      parentIds: [...new Set(parents)],
+    },
+  }
+}
+
+/** Extracts only EML text sections for callers that do not need metadata. */
+export function extractEmlSections(raw) {
+  return extractEmlDocument(raw).sections
 }
 
 export async function sha256File(filePath) {
@@ -153,12 +285,13 @@ export async function sha256File(filePath) {
   return { buf, sha256: createHash('sha256').update(buf).digest('hex') }
 }
 
-/** Runs the managed Python helper for binary Office/PDF/EML extraction or Office export. */
+/** Runs the managed Python helper for binary Office/PDF extraction or Office export. */
 export function runPythonHelper(pythonExecutable, op, params, { timeoutMs = 180_000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(pythonExecutable, ['-I', '-B', EXTRACTOR_SCRIPT], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      env: { ...process.env, PYTHONUTF8: '1' },
     })
     let stdout = ''
     let stderr = ''
@@ -187,7 +320,7 @@ export function runPythonHelper(pythonExecutable, op, params, { timeoutMs = 180_
       }
     })
     child.stdin.on('error', () => {})
-    child.stdin.end(JSON.stringify({ op, params }))
+    child.stdin.end(Buffer.from(JSON.stringify({ op, params }), 'utf8'))
   })
 }
 
@@ -198,8 +331,8 @@ export function validatePublicWebUrl(rawUrl) {
   const host = url.hostname.toLowerCase().replace(/\.$/, '')
   if (url.protocol !== 'https:' || url.username || url.password || url.port ||
       !host.includes('.') || /(?:^|\.)(?:localhost|local|internal|lan|home|test|invalid)$/.test(host) ||
-      (isIPv4(host) && !isPublicIp(host))) {
-    throw new Error('仅支持公开可访问的 HTTPS 链接（不支持内网地址、自定义端口或含凭据的链接）')
+      (isIPv4(host) && !isAllowedWebIp(host))) {
+    throw new Error('仅支持公开或 10.x 企业内网的 HTTPS 链接（不支持其他内网地址、自定义端口或含凭据的链接）')
   }
   url.hash = ''
   return url
@@ -208,12 +341,17 @@ export function validatePublicWebUrl(rawUrl) {
 /** Fetches a public HTTPS page with DNS-level SSRF protection and extracts clean Markdown via defuddle. */
 export async function fetchPublicWebDocument(rawUrl) {
   const url = validatePublicWebUrl(rawUrl)
+  return fetchWebDocumentAt(url, 0)
+}
+
+async function fetchWebDocumentAt(url, depth) {
+  if (depth > 3) throw new Error('网页跳转次数过多')
   const signal = AbortSignal.timeout(25_000)
   const addresses = await Promise.race([
     lookup(url.hostname, { all: true, family: 4 }),
     new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('DNS 解析超时')), { once: true })),
   ])
-  if (!addresses.length || !addresses.every(a => isPublicIp(a.address))) {
+  if (!addresses.length || !addresses.every(a => isAllowedWebIp(a.address))) {
     throw new Error('目标域名解析到了受限私网地址，已拒绝抓取')
   }
 
@@ -234,6 +372,12 @@ export async function fetchPublicWebDocument(rawUrl) {
     req.once('error', reject)
   })
 
+  if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+    const redirected = new URL(res.headers.location, url)
+    res.destroy()
+    const next = validatePublicWebUrl(redirected.href)
+    return fetchWebDocumentAt(next, depth + 1)
+  }
   if (res.statusCode !== 200) {
     res.destroy()
     throw new Error(`抓取网页失败（HTTP ${res.statusCode}）`)
