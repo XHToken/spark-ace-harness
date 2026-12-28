@@ -98,10 +98,11 @@ test('canonicalRoot resolves macOS/OS temp aliases while scanLocalFolder blocks 
 
 test('KnowledgeStore persists sources, incremental docs, BM25 FTS5 search, notes, and topics', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-store-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
-
   const store = new KnowledgeStore(path.join(dir, 'library.db'))
-  t.after(() => store.close())
+  t.after(async () => {
+    store.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
 
   const src = store.createSource({ kind: 'folder', name: '项目文档', uri: path.join(dir, 'docs') })
   const doc1 = store.upsertDocument(src.id, {
@@ -166,11 +167,24 @@ test('KnowledgeStore persists sources, incremental docs, BM25 FTS5 search, notes
 
 test('KnowledgeService end-to-end: upload, sample import, local Q&A, note/topic distillation, custom redaction preview, and isolated chat', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-service-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  let modelServer = null
+  let kb = null
+  t.after(async () => {
+    try { kb?.close() } finally {
+      try {
+        if (modelServer) {
+          modelServer.closeAllConnections()
+          await new Promise(resolve => modelServer.close(resolve))
+        }
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true })
+      }
+    }
+  })
 
   // Stand-in local & custom OpenAI-compatible model server
   const receivedBodies = []
-  const modelServer = createServer(async (req, res) => {
+  modelServer = createServer(async (req, res) => {
     let raw = ''
     for await (const chunk of req) raw += chunk
     const body = JSON.parse(raw)
@@ -193,7 +207,6 @@ test('KnowledgeService end-to-end: upload, sample import, local Q&A, note/topic 
     res.end(JSON.stringify({ choices: [{ message: { content } }] }))
   })
   await new Promise(resolve => modelServer.listen(0, '127.0.0.1', resolve))
-  t.after(() => { modelServer.closeAllConnections(); modelServer.close() })
   const baseUrl = `http://127.0.0.1:${modelServer.address().port}/v1`
 
   const conversations = new ConversationStore(dir)
@@ -210,10 +223,9 @@ test('KnowledgeService end-to-end: upload, sample import, local Q&A, note/topic 
     snapshot: id => conversations.get(id),
   }
 
-  const kb = new KnowledgeService(fakeEngine)
+  kb = new KnowledgeService(fakeEngine)
   kb.defaultDocsDir = path.join(dir, 'default-docs')
   await kb.initialize()
-  t.after(() => kb.close())
 
   // 1. Import samples + upload custom file to default knowledge folder
   await kb.importSamples()
@@ -277,8 +289,6 @@ test('Python helper extracts Office docs and exports deliverable-validated docx/
   if (!hasPy) return t.skip('Managed Python runtime not provisioned on this runner')
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-office-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
-
   const kb = new KnowledgeService({
     dataDir: dir,
     conversations: new ConversationStore(dir),
@@ -289,8 +299,11 @@ test('Python helper extracts Office docs and exports deliverable-validated docx/
     snapshot: async () => ({}),
   })
   kb.defaultDocsDir = path.join(dir, 'default-docs')
+  t.after(async () => {
+    kb.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
   await kb.initialize()
-  t.after(() => kb.close())
 
   const docx = await kb.exportAnswer({
     format: 'docx',
@@ -322,7 +335,12 @@ test('Python helper extracts Office docs and exports deliverable-validated docx/
 
 test('pure-Node EML/MHTML indexing works without Python, groups threads, finds decisions, and computes general daily metrics', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-mail-metrics-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  let kb = null
+  t.after(async () => {
+    try { kb?.close() } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
   const mailDir = path.join(dir, 'mail-archive')
   await fs.mkdir(mailDir, { recursive: true })
 
@@ -377,7 +395,7 @@ test('pure-Node EML/MHTML indexing works without Python, groups threads, finds d
   await fs.writeFile(path.join(mailDir, '03.eml'), eml3, 'utf8')
 
   let pythonPrepareCalled = false
-  const kb = new KnowledgeService({
+  kb = new KnowledgeService({
     dataDir: dir,
     conversations: new ConversationStore(dir),
     python: { prepare: async () => { pythonPrepareCalled = true } },
@@ -388,7 +406,6 @@ test('pure-Node EML/MHTML indexing works without Python, groups threads, finds d
   })
   kb.defaultDocsDir = path.join(dir, 'default-docs')
   await kb.initialize()
-  t.after(() => kb.close())
 
   // Two-stage prepare -> build
   const staged = await kb.prepareMailFolder(mailDir, '项目邮件')
@@ -460,7 +477,12 @@ test('validateFacts drops hallucinated numbers and browser URL guard enforces sa
 
 test('pluggable mail connector protocol discovers and ingests external sources cleanly', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kb-connector-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  let kb = null
+  t.after(async () => {
+    try { kb?.close() } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
   const connDir = path.join(dir, 'connectors', 'demo-mail')
   await fs.mkdir(connDir, { recursive: true })
   await fs.writeFile(path.join(connDir, 'connector.json'), JSON.stringify({
@@ -493,7 +515,7 @@ test('pluggable mail connector protocol discovers and ingests external sources c
     })
   `)
 
-  const kb = new KnowledgeService({
+  kb = new KnowledgeService({
     dataDir: dir,
     conversations: new ConversationStore(dir),
     python: { prepare: async () => {} },
@@ -504,7 +526,6 @@ test('pluggable mail connector protocol discovers and ingests external sources c
   })
   kb.defaultDocsDir = path.join(dir, 'default-docs')
   await kb.initialize()
-  t.after(() => kb.close())
 
   const discovered = await kb.discoverConnectors()
   assert.equal(discovered.length, 1)

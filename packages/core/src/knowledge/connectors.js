@@ -50,7 +50,13 @@ export async function listConnectors(dataDir) {
 export function runConnector(connector, op, params = {}, { timeoutMs = 120_000, pythonExecutable = null } = {}) {
   return new Promise((resolve, reject) => {
     const cmd = connector.command === '$PYTHON' ? (pythonExecutable || 'python3') : connector.command
-    const args = connector.args.map(arg => arg.replace(/^\$DIR/, connector.directory))
+    const args = connector.args.map(arg => (
+      arg === '$DIR'
+        ? connector.directory
+        : (arg.startsWith('$DIR/') || arg.startsWith('$DIR\\'))
+          ? path.join(connector.directory, arg.slice(5))
+          : arg
+    ))
     const child = spawn(cmd, args, {
       cwd: connector.directory,
       stdio: ['pipe', 'pipe', 'pipe'],
